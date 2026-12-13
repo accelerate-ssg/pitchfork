@@ -893,6 +893,9 @@ proc compile_if(c: var Compiler, tokens: openArray[Token], isTopLevel: bool = tr
           if s.kind == skTag and s.tokens.len > 0 and s.tokens[0].kind == tkEndif:
             break
           c.current_section += 1
+        # Move past endif, so an enclosing block doesn't take it for its own
+        if c.current_section < c.sections.len:
+          c.current_section += 1
         c.patch_jump(jumpEnd)
       of tkEndif:
         c.patch_jump(jumpIfFalse)
@@ -1164,6 +1167,9 @@ proc compile_unless(c: var Compiler, tokens: openArray[Token]) =
         if s.kind == skTag and s.tokens.len > 0 and s.tokens[0].kind == tkEndunless:
           break
         c.current_section += 1
+      # Move past endunless, so an enclosing block doesn't take it for its own
+      if c.current_section < c.sections.len:
+        c.current_section += 1
       break
 
     of tkEndunless:
@@ -1198,7 +1204,9 @@ proc compile_case(c: var Compiler, tokens: openArray[Token]) =
   c.current_section += 1
 
   var endJumps: seq[int] = @[]
-  var hasDefault = false
+  # The values of the whens seen so far, as (section, start, stop) token
+  # ranges: an else runs only when none of them matched.
+  var whenValues: seq[tuple[section, start, stop: int]] = @[]
 
   while c.current_section < c.sections.len:
     let section = c.sections[c.current_section]
@@ -1243,6 +1251,9 @@ proc compile_case(c: var Compiler, tokens: openArray[Token]) =
           if i < section.tokens.len and section.tokens[i].kind in [tkOr, tkComma]:
             inc i
 
+        for val in values:
+          whenValues.add((c.current_section, val.start, val.stop))
+
         # Save section position for when body
         c.current_section += 1
         let bodyStartSection = c.current_section
@@ -1265,14 +1276,21 @@ proc compile_case(c: var Compiler, tokens: openArray[Token]) =
         # (compile_until already positioned us past the body)
 
     of tkElse:
-      hasDefault = true
-      c.emit(Instruction(op: opPop))  # Pop the case value
+      # Skip the else body if any earlier when value matches, as Ruby
+      # Liquid does; the case value stays on the stack for endcase.
+      var skipElse: seq[int] = @[]
+      for val in whenValues:
+        c.emit(Instruction(op: opDup))
+        c.compile_expression(c.sections[val.section].tokens, val.start, val.stop)
+        c.emit(Instruction(op: opEqual))
+        skipElse.add(c.emit_jump(opJumpIfTrue))
       c.current_section += 1
       c.compile_until(@[tkEndcase])
+      for jump in skipElse:
+        c.patch_jump(jump)
 
     of tkEndcase:
-      if not hasDefault:
-        c.emit(Instruction(op: opPop))
+      c.emit(Instruction(op: opPop))  # Pop the case value
       for jump in endJumps:
         c.patch_jump(jump)
       c.current_section += 1

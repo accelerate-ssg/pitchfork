@@ -176,6 +176,27 @@ suite "VM Conditionals":
     check render_template(source, {"age": vmInt(18)}.toTable) == "Minor"
     check render_template(source, {"age": vmInt(16)}.toTable) == "Minor"
 
+  test "If-else nested in a false if renders nothing":
+    let data = {"x": vmString("a")}.toTable
+    check render_template("{% if false %}<{% if x == 'a' %}A{% else %}B{% endif %}>{% endif %}", data) == ""
+    check render_template("{% if false %}<{% if x == 'b' %}A{% elsif x == 'c' %}C{% else %}B{% endif %}>{% endif %}", data) == ""
+    check render_template("{% if true %}<{% if x == 'b' %}A{% else %}B{% endif %}>{% endif %}", data) == "<B>"
+    check render_template("{% if true %}1{% if false %}2{% if x %}3{% else %}4{% endif %}5{% else %}6{% endif %}7{% endif %}", data) == "167"
+
+  test "Unless-else nested in a false unless renders nothing":
+    let data = {"x": vmString("a")}.toTable
+    check render_template("{% unless true %}<{% unless x == 'a' %}A{% else %}B{% endunless %}>{% endunless %}", data) == ""
+    check render_template("{% unless false %}<{% unless x == 'a' %}A{% else %}B{% endunless %}>{% endunless %}", data) == "<B>"
+
+  test "Case else runs only when no earlier when matched":
+    let data = {"x": vmString("a")}.toTable
+    check render_template("{% case x %}{% when 'a' %}A{% else %}X{% endcase %}", data) == "A"
+    check render_template("{% case x %}{% when 'b' %}B{% when 'a' %}A{% else %}X{% endcase %}", data) == "A"
+    check render_template("{% case x %}{% when 'b' or 'a' %}A{% else %}X{% endcase %}", data) == "A"
+    check render_template("{% case x %}{% when 'b' %}B{% else %}X{% endcase %}", data) == "X"
+    check render_template("{% case x %}{% else %}E{% when 'a' %}A{% endcase %}", data) == "EA"
+    check render_template("{% case x %}{% when 'a' %}<{% case x %}{% when 'b' %}B{% else %}I{% endcase %}>{% else %}O{% endcase %}", data) == "<I>"
+
 suite "VM Loops":
   test "Simple for loop":
     let source = "{% for item in items %}{{ item }} {% endfor %}"
