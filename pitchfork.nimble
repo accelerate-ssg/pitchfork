@@ -18,3 +18,5 @@ requires "https://github.com/accelerate-ssg/arena.git#v0.1.2"
 
 task clib, "Build C shared library":
   exec "nim c --app:lib -d:release -o:libliquid.dylib src/pitchfork/liquid_c.nim"
+
+requires "regex >= 0.27.0"
