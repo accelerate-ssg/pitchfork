@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-14
+
+### Changed
+
+- The `handleize` and `strip_html` filters match with the `regex` package
+  instead of `std/re`, so nothing in pitchfork needs pcre, at build time or
+  when a program using it starts.
+
 ### Fixed
 
 - An `if` with an `else`, nested in an `if` whose condition was false, no
@@ -20,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `{% case x %}{% when 'a' %}A{% else %}X{% endcase %}` with `x` "a"
   rendered `AX`. The `else` now runs only when none of the `when` values
   before it matched, as in Ruby Liquid.
+- `strip_html` drops `<script>` and `<style>` blocks whatever the case of their
+  tags, so `<SCRIPT>` no longer leaves its contents behind.
 
 ## [0.4.1] - 2026-11-29
 
