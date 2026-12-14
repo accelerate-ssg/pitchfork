@@ -140,7 +140,7 @@ create_filter:
       return value
     var str = value.stringVal.toLower()
     str = strutils.replace(str, " ", "-")
-    str = re.replace(str, non_handle_chars, "")
+    str = regex.replace(str, non_handle_chars, "")
     result = VMValue(kind: vmString, stringVal: str)
 
 # Strips all leading and trailing whitespace from a string
@@ -311,8 +311,8 @@ create_filter:
       return value
     # Script, style and comment blocks go first, contents included; what is
     # left of the markup is then reduced to its text by dropping the tags.
-    var stripped = re.replace(value.stringVal, html_blocks, "")
-    stripped = re.replace(stripped, html_tag, "")
+    var stripped = regex.replace(value.stringVal, html_blocks, "")
+    stripped = regex.replace(stripped, html_tag, "")
     result = VMValue(kind: vmString, stringVal: stripped)
 
 # Strips newlines from a string
