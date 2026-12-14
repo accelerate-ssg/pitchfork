@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- An `if` with an `else`, nested in an `if` whose condition was false, no
+  longer ends the outer one early. The else branch stopped on its `endif`
+  without moving past it, so the enclosing block took that `endif` for its
+  own: `{% if false %}<{% if x %}A{% else %}B{% endif %}>{% endif %}`
+  rendered `>`. At top level the stray `endif` was skipped, which is why it
+  went unnoticed. `unless … else` had the same gap and now moves past its
+  `endunless` too.
+- A `case` no longer renders its `else` after a matching `when`:
+  `{% case x %}{% when 'a' %}A{% else %}X{% endcase %}` with `x` "a"
+  rendered `AX`. The `else` now runs only when none of the `when` values
+  before it matched, as in Ruby Liquid.
+
 ## [0.4.1] - 2026-11-29
 
 ### Changed
