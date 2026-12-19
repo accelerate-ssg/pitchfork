@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Mustache renders against an arena context store, as Liquid does:
+  `render(compiled, arena, root, overlays, partials)` in `mustache_lib`. Names
+  resolve one edge at a time, and a section reads which elements a list has
+  without reading what is in them, so the access log holds what the template
+  used.
+- `register_shallow_filter`, for a filter that needs only the elements of an
+  array, or whether an object is empty.
+
+### Changed
+
+- Comparing a lazy value with `empty` reads whether there is anything in it
+  instead of all of it.
+
+### Fixed
+
+- A numeric segment (`posts.0.title`) indexes a list read from an arena, as it
+  does a list given as JSON.
+
 ## [0.4.2] - 2026-12-14
 
 ### Changed

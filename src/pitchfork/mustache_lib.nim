@@ -2,14 +2,19 @@
 # ====================
 # Clean public API for the Mustache template engine, built on the
 # Pitchfork engine plus its Mustache tine.
-# Accepts JsonNode context data and returns rendered strings.
+# Renders with JsonNode context data, or lazily against an arena
+# context store so every context access is tracked by node identity.
 # Mirrors liquid_lib.
 
 import std/[json, tables, sets]
+import arena_context_store
 import json_bridge
 import tines/mustache/api
+import bytecode as pf_bytecode
 
 export json_bridge
+export pf_bytecode.VMValue, pf_bytecode.VMValueKind
+export api.wrap_arena_node
 
 proc render*(template_source: string, context: JsonNode,
              partials: Table[string, string] = initTable[string, string]()): string =
@@ -146,3 +151,19 @@ when isMainModule:
       check "a" in accessed
       check "b" in accessed
       check "c" notin accessed
+
+proc render*(compiled: CompiledTemplate, arena: var Arena, context_root: NodeId,
+             overlays: Table[string, VMValue] = initTable[string, VMValue](),
+             partials: Table[string, string] = initTable[string, string]()): string =
+  ## Render a pre-compiled template against an arena-backed context, reading
+  ## only what the template uses. Overlays shadow the root, for per-page
+  ## values like item and items; build them with wrap_arena_node.
+  api.render(compiled.bytecode, compiled.strings, compiled.constants,
+             addr arena, context_root, overlays, partials)
+
+proc render*(template_source: string, arena: var Arena, context_root: NodeId,
+             overlays: Table[string, VMValue] = initTable[string, VMValue](),
+             partials: Table[string, string] = initTable[string, string]()): string =
+  ## Compile and render against an arena-backed context.
+  let compiled = compile_template(template_source)
+  compiled.render(arena, context_root, overlays, partials)

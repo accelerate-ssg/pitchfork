@@ -186,6 +186,41 @@ proc materialize*(vm: VM, v: VMValue): VMValue =
   else:
     v
 
+proc expand_node*(vm: VM, v: VMValue): VMValue =
+  ## Resolve a lazy value one level: an array becomes its elements, each
+  ## still lazy, and an empty object an eager one. An object with keys
+  ## stays a vmNode. Enough to iterate a value or to tell whether it is
+  ## empty, without reading what is inside it.
+  if v.kind != vmNode: return v
+  let
+    arena = vm.arena
+    id = NodeId(v.nodeVal)
+  case arena[].kind(id)
+  of nkArray:
+    var r = VMValue(kind: vmArray)
+    for child in arrItems(arena[], id):
+      r.arrayVal.add(vm.wrap_node(child))
+    r
+  of nkObject:
+    if arena[].nodes[uint32(id)].entryCount == 0:
+      discard arena[].objLen(id)     # any key at all would change this
+      VMValue(kind: vmObject)
+    else:
+      # It cannot become empty without losing its first entry, so that edge
+      # is the whole dependency. The length would be one on every field.
+      discard arena[].objGetVal(id, 0)
+      v
+  else: vm.wrap_node(id)
+
+proc operands(vm: VM, a, b: VMValue): (VMValue, VMValue) =
+  ## Two values ready to compare. Equality consumes both wholesale, so
+  ## lazy ones materialize, except against `empty`: that only asks whether
+  ## there is anything in the other.
+  if a.kind == vmEmpty or b.kind == vmEmpty:
+    (vm.expand_node(a), vm.expand_node(b))
+  else:
+    (vm.materialize(a), vm.materialize(b))
+
 # Value operations
 proc is_truthy(v: VMValue): bool =
   ## In Liquid, only nil and false are falsy. Everything else is truthy,
@@ -595,6 +630,23 @@ proc execute*(vm: var VM): string =
               found_in_ctx = true
               found_frame = i
               break
+            elif frame.kind == vmNode:
+              # Overlays shadow the root, which is the bottom frame. They
+              # are the flat context here, which the walk would otherwise
+              # only reach after the root had answered.
+              if i == 0 and vm.context != nil and name in vm.context[]:
+                vm.push(vm.context[][name])
+                found_in_ctx = true
+              elif vm.arena[].kind(NodeId(frame.nodeVal)) == nkObject:
+                # A miss is recorded too: the key turning up in this frame
+                # would change what the name means.
+                let child = vm.arena[].objGet(NodeId(frame.nodeVal), name)
+                if child != InvalidNodeId:
+                  vm.push(vm.wrap_node(child))
+                  found_in_ctx = true
+              if found_in_ctx:
+                found_frame = i
+                break
       if not found_in_ctx:
         if inst.ctxHops > 0:
           # A parent path that walked past the root resolves to nothing
@@ -739,17 +791,21 @@ proc execute*(vm: var VM): string =
             else:
               vm.push(VMValue(kind: vmNull))
         of nkArray:
-          case prop_name
-          of "size", "length":
-            vm.push(VMValue(kind: vmInt, intVal: arena[].arrLen(id).int64))
-          of "first":
-            vm.push(vm.wrap_node(arena[].arrGetOrMiss(id, 0)))
-          of "last":
-            let length = arena[].arrLen(id)
-            if length > 0: vm.push(vm.wrap_node(arena[].arrGet(id, length - 1)))
-            else: vm.push(VMValue(kind: vmNull))
+          if prop_name.len > 0 and prop_name.allCharsInSet({'0'..'9'}):
+            let idx = try: parseInt(prop_name) except ValueError: -1
+            vm.push(vm.wrap_node(arena[].arrGetOrMiss(id, idx)))
           else:
-            vm.push(VMValue(kind: vmNull))
+            case prop_name
+            of "size", "length":
+              vm.push(VMValue(kind: vmInt, intVal: arena[].arrLen(id).int64))
+            of "first":
+              vm.push(vm.wrap_node(arena[].arrGetOrMiss(id, 0)))
+            of "last":
+              let length = arena[].arrLen(id)
+              if length > 0: vm.push(vm.wrap_node(arena[].arrGet(id, length - 1)))
+              else: vm.push(VMValue(kind: vmNull))
+            else:
+              vm.push(VMValue(kind: vmNull))
         else:
           vm.push(VMValue(kind: vmNull))
       else:
@@ -1048,15 +1104,14 @@ proc execute*(vm: var VM): string =
     
     # Comparison
     of opEqual:
-      # Equality consumes both values wholesale, so lazy ones materialize.
-      let b = vm.materialize(vm.pop())
-      let a = vm.materialize(vm.pop())
+      let right = vm.pop()
+      let (a, b) = vm.operands(vm.pop(), right)
       vm.pop2_record_push0()
       vm.push(VMValue(kind: vmBool, boolVal: liquid_eq(a, b)))
 
     of opNotEqual:
-      let b = vm.materialize(vm.pop())
-      let a = vm.materialize(vm.pop())
+      let right = vm.pop()
+      let (a, b) = vm.operands(vm.pop(), right)
       vm.pop2_record_push0()
       vm.push(VMValue(kind: vmBool, boolVal: not liquid_eq(a, b)))
 
@@ -1310,7 +1365,13 @@ proc execute*(vm: var VM): string =
       # filter consumes them wholesale either way.
       var value = vm.pop()
       vm.pop_and_record()  # Record the value's path
-      value = vm.materialize(value)
+      value =
+        if value.kind == vmNode and vm.strings[inst.filterId] in shallow_filters:
+          vm.expand_node(value)
+        elif vm.arena != nil and vm.strings[inst.filterId] in shallow_filters:
+          value
+        else:
+          vm.materialize(value)
       for i in 0 ..< args.len:
         args[i] = vm.materialize(args[i])
 
