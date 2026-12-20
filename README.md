@@ -232,6 +232,15 @@ let cache = new_partial_cache()
 compiled.render(arena, context_root, overlays, partials, cache)
 ```
 
+To know which partials a render used, pass a set as well. It gets the name of
+every partial asked for, nested ones and missing ones included, so a build can
+render again just the pages that use a partial that changed:
+
+```nim
+var used = new HashSet[string]
+compiled.render(arena, context_root, overlays, partials, cache, used)
+```
+
 Variables resolve lazily against the arena — containers stay lazy until
 consumed, so an alias like `{% assign s = site %}` keeps `s.title` as
 precise in the access log as `site.title` — and every node access is

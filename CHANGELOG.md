@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cache to every render that uses the same partials, and each is compiled
   once. Use a new one when a partial's source changes. Without it nothing
   changes.
+- The same `render` takes a `used_partials` set, which gets the name of every
+  partial the render asked for: nested ones, those with a name from a
+  variable, and those that were not there. A build can then render again only
+  the pages that use a partial that changed, or one that appeared.
 
 ## [0.4.2] - 2026-12-14
 

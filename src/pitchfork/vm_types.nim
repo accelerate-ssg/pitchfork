@@ -86,6 +86,9 @@ type
     # aliasing.
     partial_cache*: PartialCache
     partial_compiler*: TemplateCompiler  # Compiles partial source in the template's language
+    # Every partial name an include or render asked for, found or not, when the
+    # caller wants to know. Shared with every sub-VM, so nested ones count.
+    used_partials*: ref HashSet[string]
 
     # Tag runtime handlers (for externalized tag implementations)
     tag_handlers*: Table[string, TagRuntimeHandler]

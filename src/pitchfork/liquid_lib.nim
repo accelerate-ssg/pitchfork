@@ -82,16 +82,21 @@ proc render_tracked*(compiled: CompiledTemplate, context: JsonNode,
 proc render*(compiled: CompiledTemplate, arena: var Arena, context_root: NodeId,
              overlays: Table[string, VMValue] = initTable[string, VMValue](),
              partials: Table[string, string] = initTable[string, string](),
-             partial_cache: PartialCache = nil): string =
+             partial_cache: PartialCache = nil,
+             used_partials: ref HashSet[string] = nil): string =
   ## Render a pre-compiled template against an arena-backed context.
   ## Variables resolve lazily from the root object; containers stay lazy
   ## until consumed, so an alias like {% assign s = site %} keeps
   ## s.title as precise in the access log as site.title. Overlays shadow
   ## the root, for per-page values like item and items — build them with
   ## wrap_arena_node. A partial_cache that is passed to every render with
-  ## the same partials has each of them compiled once.
+  ## the same partials has each of them compiled once. A used_partials set
+  ## gets the name of every partial the render asked for, nested ones and
+  ## those that were not there included, as a build needs to know which
+  ## pages a partial's change affects.
   api.render(compiled.bytecode, compiled.strings, compiled.constants,
-             addr arena, context_root, overlays, partials, partial_cache)
+             addr arena, context_root, overlays, partials, partial_cache,
+             used_partials)
 
 proc render*(template_source: string, arena: var Arena, context_root: NodeId,
              overlays: Table[string, VMValue] = initTable[string, VMValue](),
@@ -308,6 +313,34 @@ when isMainModule:
       check page.render(arena, root, none, changed, cache) == alone
       check page.render(arena, root, none, changed, new_partial_cache()) ==
         "changedchanged"
+
+    test "the partials a render asks for are reported":
+      var (arena, root) = arenaFrom(%*{"which": "b", "names": [1, 2]})
+      let partials = {
+        "a": "A{% include 'nested' %}",
+        "nested": "N",
+        "b": "B",
+        "iso": "I{% include 'deep' %}",
+        "deep": "D",
+        "each": "E",
+        "never": "X",
+      }.toTable
+      let page = compile_template("{% include 'a' %}{% include which %}" &
+        "{% render 'iso' %}{% include 'each' for names %}{% include 'gone' %}" &
+        "{% if false %}{% include 'never' %}{% endif %}")
+      let none = initTable[string, VMValue]()
+      var used = new HashSet[string]
+      let output = page.render(arena, root, none, partials, new_partial_cache(), used)
+      check output == "ANBIDEE"
+      check used[] == ["a", "nested", "b", "iso", "deep", "each", "gone"].toHashSet
+      # Also when the partials are compiled already.
+      let cache = new_partial_cache()
+      discard page.render(arena, root, none, partials, cache)
+      used = new HashSet[string]
+      discard page.render(arena, root, none, partials, cache, used)
+      check used[].len == 7
+      # Without a set nothing changes.
+      check page.render(arena, root, none, partials) == output
 
     test "a lazy value bound into a render partial resolves":
       # {% render %} isolates scope but the arena store still travels

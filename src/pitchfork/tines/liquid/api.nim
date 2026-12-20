@@ -56,7 +56,8 @@ proc render*(bytecode: seq[Instruction], strings: seq[string],
             constants: seq[VMValue], arena: ptr Arena, context_root: NodeId,
             overlays: Table[string, VMValue] = initTable[string, VMValue](),
             partials: Table[string, string] = initTable[string, string](),
-            partial_cache: PartialCache = nil): string =
+            partial_cache: PartialCache = nil,
+            used_partials: ref HashSet[string] = nil): string =
   ## Render compiled Liquid bytecode against an arena-backed context.
   ## Top-level variables resolve lazily from the root object, container
   ## values stay lazy until consumed, and every context access lands in
@@ -71,6 +72,7 @@ proc render*(bytecode: seq[Instruction], strings: seq[string],
   vm.partial_compiler = liquid_partial_compiler
   if not partial_cache.isNil:
     vm.partial_cache = partial_cache
+  vm.used_partials = used_partials
   result = vm.execute()
 
 proc render_tracked*(bytecode: seq[Instruction], strings: seq[string],

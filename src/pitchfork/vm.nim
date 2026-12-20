@@ -468,6 +468,7 @@ proc create_sub_vm*(vm: var VM, bytecode: seq[Instruction],
     result.ctx_stack = vm.ctx_stack
   result.partial_cache = vm.partial_cache
   result.partial_compiler = vm.partial_compiler
+  result.used_partials = vm.used_partials
   result.tag_handlers = vm.tag_handlers
   result.track_access = vm.track_access
 
@@ -1360,6 +1361,8 @@ proc execute*(vm: var VM): string =
         vm.pop_and_record()
       else:
         partialName = vm.strings[inst.templateId]
+      # Asked for, so a change to it, or its arrival, changes this render.
+      if not vm.used_partials.isNil: vm.used_partials[].incl(partialName)
 
       var kwArgs: seq[(string, VMValue)] = @[]
       for i in countdown(inst.includeArgNames.len - 1, 0):
