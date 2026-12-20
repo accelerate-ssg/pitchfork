@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `render` against an arena in `liquid_lib` takes a `partial_cache`, made
+  with `new_partial_cache()`. Compiled partials used to last for one render,
+  so a site compiled its header and footer again for every page. Pass the same
+  cache to every render that uses the same partials, and each is compiled
+  once. Use a new one when a partial's source changes. Without it nothing
+  changes.
+
 ## [0.4.2] - 2026-12-14
 
 ### Changed

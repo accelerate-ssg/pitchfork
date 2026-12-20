@@ -14,6 +14,11 @@ import bytecode as pf_bytecode
 export json_bridge
 export pf_bytecode.VMValue, pf_bytecode.VMValueKind
 export api.wrap_arena_node
+export api.PartialCache
+
+proc new_partial_cache*(): PartialCache =
+  ## For rendering many templates with the same partials, see PartialCache.
+  newTable[string, CompiledPartial]()
 
 proc render*(template_source: string, context: JsonNode,
              partials: Table[string, string] = initTable[string, string]()): string =
@@ -76,15 +81,17 @@ proc render_tracked*(compiled: CompiledTemplate, context: JsonNode,
 
 proc render*(compiled: CompiledTemplate, arena: var Arena, context_root: NodeId,
              overlays: Table[string, VMValue] = initTable[string, VMValue](),
-             partials: Table[string, string] = initTable[string, string]()): string =
+             partials: Table[string, string] = initTable[string, string](),
+             partial_cache: PartialCache = nil): string =
   ## Render a pre-compiled template against an arena-backed context.
   ## Variables resolve lazily from the root object; containers stay lazy
   ## until consumed, so an alias like {% assign s = site %} keeps
   ## s.title as precise in the access log as site.title. Overlays shadow
   ## the root, for per-page values like item and items — build them with
-  ## wrap_arena_node.
+  ## wrap_arena_node. A partial_cache that is passed to every render with
+  ## the same partials has each of them compiled once.
   api.render(compiled.bytecode, compiled.strings, compiled.constants,
-             addr arena, context_root, overlays, partials)
+             addr arena, context_root, overlays, partials, partial_cache)
 
 proc render*(template_source: string, arena: var Arena, context_root: NodeId,
              overlays: Table[string, VMValue] = initTable[string, VMValue](),
@@ -279,6 +286,28 @@ when isMainModule:
       check render("{% include 'head' %}", arena, root,
                    initTable[string, VMValue](), partials) ==
         "<title>Accodeing</title>"
+
+    test "a shared cache compiles a partial once and renders the same":
+      var (arena, root) = arenaFrom(%*{"names": ["a", "b"], "title": "T"})
+      let partials = {
+        "outer": "{% assign seen = n %}<{% include 'inner' %}{% increment c %}>",
+        "inner": "{{ title }}{{ n }}{% cycle 'x', 'y' %}",
+      }.toTable
+      let page = compile_template(
+        "{% for n in names %}{% include 'outer' %}{% endfor %}{{ seen }}{% include 'none' %}")
+      let none = initTable[string, VMValue]()
+      let alone = page.render(arena, root, none, partials)
+      let cache = new_partial_cache()
+      # Nothing a page does to its scope, counters or cycles is left in the
+      # compiled partials for the next one.
+      for i in 0 ..< 3:
+        check page.render(arena, root, none, partials, cache) == alone
+      check cache.len == 2
+      # The sources are not looked at again.
+      let changed = {"outer": "changed", "inner": "changed"}.toTable
+      check page.render(arena, root, none, changed, cache) == alone
+      check page.render(arena, root, none, changed, new_partial_cache()) ==
+        "changedchanged"
 
     test "a lazy value bound into a render partial resolves":
       # {% render %} isolates scope but the arena store still travels
