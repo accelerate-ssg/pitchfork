@@ -18,10 +18,12 @@ var filters* = initTable[string, Filter]()
 var lazy_filters* = initTable[string, LazyFilter]()
 
 proc register_filter*(name: string, handler: Filter) =
-  ## Register a custom filter function. It is always handed whole values,
-  ## also when it takes the name of a built-in filter that is lazy.
+  ## Register a custom filter function. It is always handed whole values.
+  ## A name can be registered once, whichever kind of filter it is: taking
+  ## that of another filter, such as a built-in one, is a ValueError.
+  if name in filters:
+    raise newException(ValueError, "There is already a filter named '" & name & "'")
   filters[name] = handler
-  lazy_filters.del(name)
 
 proc register_lazy_filter*(name: string, whole: Filter, handler: LazyFilter) =
   ## Register a filter in two forms: `whole` for JSON contexts, `handler`

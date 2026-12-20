@@ -252,6 +252,9 @@ register_lazy_filter("titles") do (arena: ptr Arena, value: VMValue,
       if not title.isNil: result.arrayVal.add(title)
 ```
 
+A name can be registered once. Taking one that is in use, such as that of a
+built-in filter, raises a `ValueError`.
+
 ## C library
 
 A C-callable shared library is also available. Build it from a checkout

@@ -286,34 +286,37 @@ suite "a host's own filters":
     for a in args: n += 100 * count(a)
     VMValue(kind: vmInt, intVal: n)
 
-  test "get whole values, under a new name or a built-in one":
+  test "get whole values":
     var f = fixture(data)
-    for name in ["host_summary", "size", "where", "concat", "default"]:
-      let
-        had = name in values.filters
-        eager = values.filters.getOrDefault(name)
-        lazy = values.lazy_filters.getOrDefault(name)
-      register_filter(name, summary)
-      check f.show("{{ posts | " & name & ": more }}") == "412"
-      check f.show("{{ posts | reverse | " & name & ": more }}") == "412"
-      if had:
-        values.filters[name] = eager
-        values.lazy_filters[name] = lazy
-    check f.show("{{ posts | size }}") == "3"
+    register_filter("host_summary", summary)
+    check f.show("{{ posts | host_summary: more }}") == "412"
+    check f.show("{{ posts | reverse | host_summary: more }}") == "412"
 
-  test "can be shallow or lazy, and can stop being so":
+  test "can be shallow or lazy":
     var f = fixture(data)
-    register_shallow_filter("host_probe") do (value: VMValue, args: varargs[VMValue]) -> VMValue:
+    register_shallow_filter("host_shallow") do (value: VMValue, args: varargs[VMValue]) -> VMValue:
       json_to_vmvalue(%($value.arrayVal[0].kind & " " & $args[0].arrayVal[0].kind))
-    check f.show("{{ posts | host_probe: more }}") == "vmNode vmObject"
-    check render("{{ posts | host_probe: more }}", data) == "vmObject vmObject"
-    register_lazy_filter("host_probe") do (arena: ptr Arena, value: VMValue,
-                                           args: varargs[VMValue]) -> VMValue:
+    check f.show("{{ posts | host_shallow: more }}") == "vmNode vmObject"
+    check render("{{ posts | host_shallow: more }}", data) == "vmObject vmObject"
+    register_lazy_filter("host_lazy") do (arena: ptr Arena, value: VMValue,
+                                          args: varargs[VMValue]) -> VMValue:
       json_to_vmvalue(%($value.kind & " " & $args[0].kind))
-    check f.show("{{ posts | host_probe: more }}") == "vmNode vmNode"
-    check render("{{ posts | host_probe: more }}", data) == "vmArray vmArray"
-    register_filter("host_probe", summary)
-    check f.show("{{ posts | host_probe: more }}") == "412"
+    check f.show("{{ posts | host_lazy: more }}") == "vmNode vmNode"
+    check render("{{ posts | host_lazy: more }}", data) == "vmArray vmArray"
+
+  test "cannot take a name that is in use":
+    var f = fixture(data)
+    proc lazy(arena: ptr Arena, value: VMValue, args: varargs[VMValue]): VMValue = value
+    register_filter("host_taken", summary)
+    # Built in and lazy, built in and not lazy, and the host's own.
+    for name in ["size", "upcase", "host_taken"]:
+      checkpoint name
+      expect ValueError: register_filter(name, summary)
+      expect ValueError: register_shallow_filter(name, summary)
+      expect ValueError: register_lazy_filter(name, lazy)
+      check (name in values.lazy_filters) == (name == "size")
+    check f.show("{{ posts | size }}") == "3"
+    check f.show("{{ 'a' | upcase }}") == "A"
 
 # ─── Random templates, contexts and edits ─────────────────────────────
 

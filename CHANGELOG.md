@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** registering a filter or Handlebars helper under a name that is
+  in use raises a `ValueError`. It used to replace the other one, also when
+  that was built in.
 - Liquid's list filters read only what they need from an arena, and hand the
   elements on lazy. `size`, `first`, `last`, `reverse`, `slice`, `concat`,
   `default`, `inspect` and `type_of`, and `compact` and `sum` without a field,
