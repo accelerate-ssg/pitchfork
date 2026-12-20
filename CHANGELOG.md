@@ -27,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** registering a filter or Handlebars helper under a name that is
   in use raises a `ValueError`. It used to replace the other one, also when
   that was built in.
+- **Breaking:** the `date_now` filter is gone. What a template shows depends on
+  its context alone, which is what lets a build tell when a page is out of date.
+  Put the time in the context and format it with `date`. A template that still
+  uses `date_now` gets an empty string, as with any unknown filter.
 - Liquid's list filters read only what they need from an arena, and hand the
   elements on lazy. `size`, `first`, `last`, `reverse`, `slice`, `concat`,
   `default`, `inspect` and `type_of`, and `compact` and `sum` without a field,
