@@ -16,9 +16,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   used.
 - `register_shallow_filter`, for a filter that needs only the elements of an
   array, or whether an object is empty.
+- `register_lazy_filter`, for a filter that does its own reading: it gets the
+  arena with a value and arguments that may be lazy, and reads them with the
+  procs in `pitchfork/lazy_values`.
+- `bench/arena_filters_bench.nim`: list filters against an arena, in rendering
+  time and in pages marked after an edit.
 
 ### Changed
 
+- Liquid's list filters read only what they need from an arena, and hand the
+  elements on lazy. `size`, `first`, `last`, `reverse`, `slice`, `concat`,
+  `default`, `inspect` and `type_of`, and `compact` and `sum` without a field,
+  read which elements there are. `where`, `map`, `sort_by`, and `compact`,
+  `uniq`, `sort`, `sort_natural` and `sum` with a field, read that field too.
+  `{{ posts | size }}` no longer makes a page depend on every field of every
+  post. The output is the same.
 - Comparing a lazy value with `empty` reads whether there is anything in it
   instead of all of it.
 

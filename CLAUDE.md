@@ -48,6 +48,8 @@ load-bearing.
   `test/vm.nim` (Liquid through the VM, incl. tracking), 
   `test/mustache_spec.nim` (official spec JSONs), `test/handlebars.nim`.
 - Library API + arena suite: `nim c -r src/pitchfork/liquid_lib.nim`.
+- What a render reads from an arena: `test/liquid_arena.nim` (list filters,
+  with random templates and edits) and `test/mustache_arena.nim`.
 - Float rendering and decimal shortening: `nim c -r src/pitchfork/values.nim`.
 - All of the above must pass before a change lands.
 
@@ -63,7 +65,7 @@ load-bearing.
 ## Implementation
 
 - Engine core: src/pitchfork/{vm.nim, vm_types.nim, bytecode.nim,
-  emitter.nim, values.nim, filters.nim, json_bridge.nim}
+  emitter.nim, values.nim, lazy_values.nim, filters.nim, json_bridge.nim}
 - Liquid tine: src/pitchfork/tines/liquid/{api,lexer,compiler,runtime}.nim
   plus lexer/ and filters/ subdirectories
 - Mustache and Handlebars tines: src/pitchfork/tines/{mustache,handlebars}/

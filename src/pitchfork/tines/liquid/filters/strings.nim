@@ -1,7 +1,9 @@
 import strutils, base64, xmltree, sequtils
 import regex
 
+import arena_context_store
 import ../../../values
+import ../../../lazy_values
 
 # Compiled once. Nim's `re` is a runtime proc with no cache of its own, so
 # a pattern written inline in a filter body is compiled and studied again
@@ -396,63 +398,65 @@ create_filter:
     result = VMValue(kind: vmString, stringVal: value.stringVal[0..i])
 
 # Extracts a substring from a string, or a slice from an array
-create_filter:
-  proc slice(value: VMValue, args: varargs[VMValue]): VMValue =
-    if value.kind notin {vmString, vmArray}:
-      return VMValue(kind: vmNull)
-    if args.len < 1:
-      raise newException(ValueError, "slice filter requires at least 1 argument (start index)")
-    if args.len > 2:
-      raise newException(ValueError, "slice filter takes at most 2 arguments")
+proc slice_filter(arena: ptr Arena, value: VMValue, args: varargs[VMValue]): VMValue =
+  let value = arena.elements(value)
+  if value.kind notin {vmString, vmArray}:
+    return VMValue(kind: vmNull)
+  if args.len < 1:
+    raise newException(ValueError, "slice filter requires at least 1 argument (start index)")
+  if args.len > 2:
+    raise newException(ValueError, "slice filter takes at most 2 arguments")
 
-    # Parse start index with strict type checking
-    if args[0].kind == vmNull:
-      raise newException(ValueError, "slice filter: first argument cannot be undefined")
-    if args[0].kind == vmFloat:
-      raise newException(ValueError, "slice filter: first argument must be an integer, not a float")
-    var startIdx: int
-    if args[0].kind == vmInt:
-      startIdx = args[0].intVal.int
-    elif args[0].kind == vmString:
-      try:
-        startIdx = args[0].stringVal.parseInt()
-      except:
-        raise newException(ValueError, "slice filter: first argument must be an integer")
-    else:
+  # Parse start index with strict type checking
+  if args[0].kind == vmNull:
+    raise newException(ValueError, "slice filter: first argument cannot be undefined")
+  if args[0].kind == vmFloat:
+    raise newException(ValueError, "slice filter: first argument must be an integer, not a float")
+  var startIdx: int
+  if args[0].kind == vmInt:
+    startIdx = args[0].intVal.int
+  elif args[0].kind == vmString:
+    try:
+      startIdx = args[0].stringVal.parseInt()
+    except:
       raise newException(ValueError, "slice filter: first argument must be an integer")
+  else:
+    raise newException(ValueError, "slice filter: first argument must be an integer")
 
-    var length = 1
-    if args.len > 1:
-      if args[1].kind == vmNull:
-        length = 1
-      elif args[1].kind == vmFloat:
-        raise newException(ValueError, "slice filter: second argument must be an integer, not a float")
-      elif args[1].kind == vmInt:
-        length = args[1].intVal.int
-      elif args[1].kind == vmString:
-        try:
-          length = args[1].stringVal.parseInt()
-        except:
-          raise newException(ValueError, "slice filter: second argument must be an integer")
-      else:
+  var length = 1
+  if args.len > 1:
+    if args[1].kind == vmNull:
+      length = 1
+    elif args[1].kind == vmFloat:
+      raise newException(ValueError, "slice filter: second argument must be an integer, not a float")
+    elif args[1].kind == vmInt:
+      length = args[1].intVal.int
+    elif args[1].kind == vmString:
+      try:
+        length = args[1].stringVal.parseInt()
+      except:
         raise newException(ValueError, "slice filter: second argument must be an integer")
+    else:
+      raise newException(ValueError, "slice filter: second argument must be an integer")
 
-    if value.kind == vmString:
-      let str = value.stringVal
-      let actualStart = if startIdx < 0: max(0, str.len + startIdx) else: startIdx
-      if length <= 0 or actualStart >= str.len:
-        result = VMValue(kind: vmString, stringVal: "")
-      else:
-        let endIdx = min(actualStart + length, str.len)
-        result = VMValue(kind: vmString, stringVal: str[actualStart..<endIdx])
-    else:  # vmArray
-      let arr = value.arrayVal
-      let actualStart = if startIdx < 0: max(0, arr.len + startIdx) else: startIdx
-      if length <= 0 or actualStart >= arr.len:
-        result = VMValue(kind: vmArray, arrayVal: @[])
-      else:
-        let endIdx = min(actualStart + length, arr.len)
-        result = VMValue(kind: vmArray, arrayVal: arr[actualStart..<endIdx])
+  if value.kind == vmString:
+    let str = value.stringVal
+    let actualStart = if startIdx < 0: max(0, str.len + startIdx) else: startIdx
+    if length <= 0 or actualStart >= str.len:
+      result = VMValue(kind: vmString, stringVal: "")
+    else:
+      let endIdx = min(actualStart + length, str.len)
+      result = VMValue(kind: vmString, stringVal: str[actualStart..<endIdx])
+  else:  # vmArray
+    let arr = value.arrayVal
+    let actualStart = if startIdx < 0: max(0, arr.len + startIdx) else: startIdx
+    if length <= 0 or actualStart >= arr.len:
+      result = VMValue(kind: vmArray, arrayVal: @[])
+    else:
+      let endIdx = min(actualStart + length, arr.len)
+      result = VMValue(kind: vmArray, arrayVal: arr[actualStart..<endIdx])
+
+register_lazy_filter("slice", slice_filter)
 
 # HTML escapes a string, but only if it hasn't been escaped already
 create_filter:
