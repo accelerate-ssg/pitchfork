@@ -1,6 +1,6 @@
 # Package
 
-version       = "0.5.0"
+version       = "0.6.0"
 author        = "Jonas Schubert Erlandsson, Hannes Elvemyr, Claude"
 description   = "Multi-language template engine: one bytecode VM, per-language frontends"
 license       = "MIT"
@@ -12,7 +12,7 @@ requires "nim >= 1.6.12"
 
 # The Liquid frontend renders against an arena context store, so that every
 # context access can be tracked by node identity.
-requires "https://github.com/accelerate-ssg/arena.git#v0.1.2"
+requires "https://github.com/accelerate-ssg/arena.git#v0.2.0"
 
 # Tasks
 

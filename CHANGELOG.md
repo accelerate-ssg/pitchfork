@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.6.0] - 2026-12-21
 
 ### Added
 
@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Require `arena_context_store` 0.2.0, so a consumer that needs the newer
+  arena can depend on both. Arenas saved by 0.1.x are rejected by 0.2.0 and
+  rebuilt. Nothing in pitchfork changes for it.
 - The `date` and `date_add` filters pick the date form from the string's
   shape before parsing, instead of trying each form until one stops failing,
   and no longer try a date as a Unix timestamp unless it is all digits. A
