@@ -5,7 +5,14 @@
 # not vendored (lambdas are deliberately out of scope for now).
 
 import std/[json, os, tables, strutils]
+import arena_context_store
 import ../src/pitchfork/mustache_lib
+
+proc render_lazy(templ: string, data: JsonNode,
+                 partials: Table[string, string]): string =
+  var arena = initArena()
+  let root = arena.fromJson(data)
+  render(templ, arena, root, partials = partials)
 
 const suites = ["interpolation", "sections", "inverted", "comments",
                 "delimiters", "partials"]
@@ -33,6 +40,13 @@ for suite in suites:
     except CatchableError as e:
       failures.add(name & "\n  ERROR: " & e.msg)
       continue
+    # The same template reading the same data lazily from an arena.
+    let lazy = try: render_lazy(templ, data, partials)
+               except CatchableError as e: "ERROR: " & e.msg
+    if lazy != got:
+      failures.add(name & " (arena)\n  template: " & templ.escape() &
+        "\n  from JSON:  " & got.escape() & "\n  from arena: " & lazy.escape())
+      continue
     if got == expected:
       inc passed
     else:
@@ -58,7 +72,7 @@ block:
   proc caseOk(name, templ, expected: string, data: JsonNode) =
     inc extra
     let got = render(templ, data, initTable[string, string]())
-    if got == expected:
+    if got == expected and render_lazy(templ, data, initTable[string, string]()) == got:
       inc extraPassed
     else:
       echo "[FAILED] blocks :: ", name, " expected ", expected.escape(),
@@ -74,7 +88,7 @@ block:
              partials: openArray[(string, string)]) =
     inc extra
     let got = render(templ, data, partials.toTable)
-    if got == expected:
+    if got == expected and render_lazy(templ, data, partials.toTable) == got:
       inc extraPassed
     else:
       echo "[FAILED] blocks :: ", name, " expected ", expected.escape(),

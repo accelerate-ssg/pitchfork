@@ -1,4 +1,4 @@
-import tables, std/macros, sequtils, strutils, math
+import tables, std/macros, sequtils, strutils, math, std/sets
 import bytecode
 export bytecode
 
@@ -10,6 +10,16 @@ var filters* = initTable[string, Filter]()
 proc register_filter*(name: string, handler: Filter) =
   ## Register a custom filter function
   filters[name] = handler
+
+var shallow_filters* = initHashSet[string]()
+
+proc register_shallow_filter*(name: string, handler: Filter) =
+  ## Register a filter that looks no further into its value than which
+  ## elements an array has, or whether an object has any key. Rendering
+  ## against an arena, it is handed the elements lazy and a non-empty
+  ## object as a vmNode, so what those hold is not read on its account.
+  register_filter(name, handler)
+  shallow_filters.incl(name)
 
 # The window in which a double renders in plain notation. Outside it both
 # Ruby and Nim switch to an exponent, which the general renderer handles.
