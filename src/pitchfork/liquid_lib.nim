@@ -261,6 +261,15 @@ when isMainModule:
       check render("{{ items.size }}/{{ items.first }}/{{ items.last }}", arena, root) ==
         "3/10/30"
 
+    test "first and last of an empty arena list are nil":
+      var (arena, root) = arenaFrom(%*{"none": [], "items": [{"name": "a"}]})
+      for filter in ["first", "last"]:
+        checkpoint filter
+        check render("{% assign x = none | " & filter & " %}" &
+                     "{% if x %}truthy{% else %}falsy{% endif %}", arena, root) == "falsy"
+        check render("{% assign x = items | where: 'name', 'zz' | " & filter & " %}" &
+                     "{% if x %}truthy{% else %}falsy{% endif %}", arena, root) == "falsy"
+
     test "indexing with negative and out-of-range indices":
       var (arena, root) = arenaFrom(%*{"items": ["x", "y"]})
       check render("{{ items[0] }}{{ items[-1] }}[{{ items[9] }}]", arena, root) == "xy[]"

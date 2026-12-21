@@ -420,6 +420,37 @@ suite "VM Filters":
     let output = render_template(source, data)
     check output == "c"
 
+  test "First and last of an empty list are nil":
+    let data = {"items": to_vm_value(empty_array)}.toTable
+    for filter in ["first", "last"]:
+      checkpoint filter
+      let source = "{% assign x = items | " & filter & " %}" &
+        "{% if x %}truthy{% else %}falsy{% endif %}{% if x == nil %} nil{% endif %}[{{ x }}]"
+      check render_template(source, data) == "falsy nil[]"
+
+  test "First and last of a where with no match are nil":
+    let data = {"items": vmArray(@[make_object(("name", vmString("a"))),
+                                   make_object(("name", vmString("b")))])}.toTable
+    for filter in ["first", "last"]:
+      checkpoint filter
+      check render_template("{% assign x = items | where: 'name', 'zz' | " & filter &
+        " %}{% if x %}truthy{% else %}falsy{% endif %}", data) == "falsy"
+      check render_template("{% assign x = items | where: 'name', 'b' | " & filter &
+        " %}{{ x.name }}", data) == "b"
+
+  test "First and last of a value with no elements are nil":
+    let data = {"text": vmString("abc"), "number": vmInt(5)}.toTable
+    for source in ["{% assign x = text | first %}", "{% assign x = number | last %}",
+                   "{% assign x = missing | first %}"]:
+      checkpoint source
+      check render_template(source & "{% if x %}truthy{% else %}falsy{% endif %}", data) == "falsy"
+
+  test "A filter applied to nil first still gives a string":
+    let data = {"items": to_vm_value(empty_array)}.toTable
+    check render_template("{% assign x = items | first | upcase %}" &
+      "{% if x %}truthy{% else %}falsy{% endif %}", data) == "truthy"
+    check render_template("{{ items | first | default: 'none' }}", data) == "none"
+
   test "Chained filters":
     let source = "{{ name | downcase | size }}"
     let data = {"name": vmString("HELLO")}.toTable
