@@ -1,4 +1,4 @@
-import sequtils, algorithm, strutils, tables
+import sequtils, algorithm, strutils, tables, sets
 import arena_context_store
 import ../../../values
 import ../../../lazy_values
@@ -51,6 +51,7 @@ proc first_filter(arena: ptr Arena, value: VMValue, args: varargs[VMValue]): VMV
   VMValue(kind: vmNull)
 
 register_lazy_filter("first", first_filter)
+nil_result_filters.incl("first")
 
 # Returns the last element of an array
 proc last_filter(arena: ptr Arena, value: VMValue, args: varargs[VMValue]): VMValue =
@@ -67,6 +68,7 @@ proc last_filter(arena: ptr Arena, value: VMValue, args: varargs[VMValue]): VMVa
   VMValue(kind: vmNull)
 
 register_lazy_filter("last", last_filter)
+nil_result_filters.incl("last")
 
 # Joins the elements of an array into a string separated by a delimiter
 create_filter:

@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `nil_result_filters`, the names of the filters whose null result stays
+  null. Any other filter's null still becomes the empty string.
+
+### Fixed
+
+- `and` and `or` no longer bind tighter than comparisons:
+  `{% if a == 1 and b == 2 %}` compiled as `a == (1 and (b == 2))`, so it
+  was false when both held, and `2 > 1 and 3 > 2` raised comparing an int
+  with a bool. Each comparison is a unit, and `and`/`or` join the units
+  right to left with no precedence between them, as in Ruby Liquid:
+  `a or b and c` is `a or (b and c)`. Parentheses still group, and `not`
+  now applies to the comparison it precedes, not the rest of the condition.
+- `first` and `last` give nil when there is nothing to pick: of an empty
+  list, of a `where` with no match, or of a value with no elements. They
+  gave the empty string, which is truthy, so `{% if x %}` took the branch
+  for a match that was not there.
+- `<`, `<=`, `>` and `>=` with nil on either side, as with the `size` of a
+  missing variable, are false instead of raising. A string against a
+  number still raises.
+
 ## [0.5.0] - 2026-12-21
 
 ### Added
