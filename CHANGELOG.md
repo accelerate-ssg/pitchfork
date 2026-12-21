@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A Liquid `include`'s parameters reach the includes nested in it, as in Ruby
+  Liquid. With `{% include 'outer', collection: posts %}`, an
+  `{% include 'inner' %}` inside `outer` saw `collection` as nil. An inner
+  include's own parameter shadows the outer one, and a loop variable of the
+  same name shadows both. `render` stays isolated.
+- A value bound with `include ... with`, `as` or `for` is gone after the
+  include, like its other parameters. It stayed set on the page.
+- Reading an include parameter that shares its name with a context variable no
+  longer records that context variable as read.
+
 ## [0.5.0] - 2026-12-21
 
 ### Added

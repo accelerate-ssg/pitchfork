@@ -396,6 +396,26 @@ when isMainModule:
       check otherNode notin reads
       check arena.iterateSet(7).len == 0
 
+    test "a nested include reads a parameter through its node":
+      var (arena, root) = arenaFrom(%*{"posts": [{"title": "one"}, {"title": "two"}]})
+      let posts = arena.objGet(root, "posts")
+      let firstTitle = arena.objGet(arena.arrGet(posts, 0), "title")
+      let secondTitle = arena.objGet(arena.arrGet(posts, 1), "title")
+      let partials = {
+        "outer": "{% include 'inner' %}",
+        "inner": "{{ collection.first.title }}",
+      }.toTable
+      arena.clearTracking()
+      arena.pushConsumer(11)
+      check render("{% include 'outer', collection: posts %}", arena, root,
+                   initTable[string, VMValue](), partials) == "one"
+      arena.popConsumer()
+      check firstTitle in arena.readSet(11)
+      check secondTitle notin arena.readSet(11)
+      # Looking collection up on the root would miss, and a miss is an
+      # iterate on the root: every page would depend on every key.
+      check root notin arena.iterateSet(11)
+
     test "a list filter reads the field it needs and no other":
       # test/liquid_arena.nim has the full suite.
       var (arena, root) = arenaFrom(%*{"posts": [{"title": "one", "tag": "x", "body": "b"}]})

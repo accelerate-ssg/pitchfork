@@ -258,6 +258,18 @@ proc current_forloop(vm: var VM): VMValue =
     iter.forloop_valid = true
   iter.forloop_cache
 
+proc loop_binds(vm: VM, name: string): bool =
+  for iter in vm.iterators:
+    if iter.var_name == name: return true
+  for iter in vm.tablerow_iters:
+    if iter.var_name == name: return true
+
+proc keyword_arg_binds(vm: VM, name: string): bool =
+  ## A loop begun inside the include is a scope nested in the include's
+  ## own, so its variable shadows a parameter of the same name.
+  vm.keyword_args.len > 0 and name in vm.keyword_args and
+    not vm.loop_binds(name)
+
 proc resolve_var*(vm: var VM, name: string): VMValue =
   ## Resolve a variable name through the scope chain:
   ## keyword_args → active loop → locals → context → variables →
@@ -272,7 +284,8 @@ proc resolve_var*(vm: var VM, name: string): VMValue =
   ## builds_forloop so a tine whose loops never expose forloop (Mustache)
   ## keeps resolving a data key literally named "forloop" normally.
   vm.keyword_args.withValue(name, found):
-    return found[]
+    if not vm.loop_binds(name):
+      return found[]
   if vm.iterators.len > 0 and vm.iterators[^1].builds_forloop and
      name == "forloop":
     return vm.current_forloop()
@@ -402,6 +415,12 @@ proc create_sub_vm*(vm: var VM, bytecode: seq[Instruction],
     result.loop_offsets = vm.loop_offsets
     result.counters = vm.counters
     result.ctx_stack = vm.ctx_stack
+    # An include's parameters stay in scope for everything it renders,
+    # nested includes too, unless a loop running here binds the same name.
+    if vm.keyword_args.len > 0:
+      result.keyword_args = vm.keyword_args
+      for iter in vm.iterators: result.keyword_args.del(iter.var_name)
+      for iter in vm.tablerow_iters: result.keyword_args.del(iter.var_name)
   result.partial_cache = vm.partial_cache
   result.partial_compiler = vm.partial_compiler
   result.used_partials = vm.used_partials
@@ -564,7 +583,7 @@ proc execute*(vm: var VM): string =
             vm.push_path(name)
           else:
             vm.push_path("")
-        elif inst.ctxHops == 0 and
+        elif inst.ctxHops == 0 and not vm.keyword_arg_binds(name) and
              ((vm.context != nil and name in vm.context[]) or
               name in vm.variables):
           vm.push_path(name)
@@ -592,8 +611,9 @@ proc execute*(vm: var VM): string =
       discard vm.pop_path()  # Pop path for the key value
       vm.push(vm.resolve_var(name))
       if vm.track_access:
-        if (vm.context != nil and name in vm.context[]) or
-           name in vm.variables:
+        if not vm.keyword_arg_binds(name) and
+           ((vm.context != nil and name in vm.context[]) or
+            name in vm.variables):
           vm.push_path(name)
         else:
           vm.push_path("")
@@ -1354,8 +1374,9 @@ proc execute*(vm: var VM): string =
         for idx, item in forCollection:
           var sub = vm.create_sub_vm(partial.bytecode, partial.strings,
                                      partial.constants, inst.withContext)
-          sub.locals[partialName] = item
           sub.bind_keyword_args(kwArgs, inst.withContext)
+          if inst.withContext: sub.keyword_args[partialName] = item
+          else: sub.locals[partialName] = item
           let forloop = build_forloop(idx, forCollection.len, "", vm_null())
           # Use variables (not locals) so inner for-loops don't pick it up as parentloop
           if inst.withContext: sub.locals["forloop"] = forloop
@@ -1376,11 +1397,14 @@ proc execute*(vm: var VM): string =
             sub.variables["forloop"] = vm.current_forloop()
           if vm.tablerow_iters.len > 0:
             sub.variables["tablerowloop"] = vm.current_tablerowloop()
+        sub.bind_keyword_args(kwArgs, inst.withContext)
         if inst.includeWithVar >= 0:
           let alias = if inst.includeAlias >= 0: vm.strings[inst.includeAlias.uint32]
                       else: partialName
-          sub.locals[alias] = withVal
-        sub.bind_keyword_args(kwArgs, inst.withContext)
+          # Bound like a parameter: the shared locals would keep it after
+          # the include.
+          if inst.withContext: sub.keyword_args[alias] = withVal
+          else: sub.locals[alias] = withVal
         vm.emit_output(sub.execute())
         vm.propagate_scope(sub, inst.withContext)
 
