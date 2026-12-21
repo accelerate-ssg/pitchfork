@@ -224,6 +224,15 @@ render(template_source, arena, context_root, overlays, partials)
 compiled.render(arena, context_root, overlays, partials)
 ```
 
+When many templates use the same partials, give every render the same
+`partial_cache`, and each partial is compiled once for all of them. Use a new
+one when a partial's source changes:
+
+```nim
+let cache = new_partial_cache()
+compiled.render(arena, context_root, overlays, partials, cache)
+```
+
 Variables resolve lazily against the arena — containers stay lazy until
 consumed, so an alias like `{% assign s = site %}` keeps `s.title` as
 precise in the access log as `site.title` — and every node access is

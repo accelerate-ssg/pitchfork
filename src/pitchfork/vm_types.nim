@@ -15,6 +15,13 @@ type
     strings*: seq[string]
     constants*: seq[VMValue]
 
+  PartialCache* = TableRef[string, CompiledPartial]
+    ## Compiled partials by name and indent. A render makes its own unless it
+    ## is given one. Pass the same one to every render that uses the same
+    ## partials, and each partial is compiled once for all of them. It holds
+    ## what one language compiled from one set of sources: use a new one when
+    ## a source changes, and do not share it between languages or threads.
+
   # Runtime VM for executing templates. Language-agnostic: template-language
   # specifics arrive via tag_handlers, the filter registry, and partial_compiler.
   VM* = object
@@ -77,7 +84,7 @@ type
     # including ones this include does not render — in and back out
     # again. Nothing about a name-keyed memo is observable through
     # aliasing.
-    partial_cache*: TableRef[string, CompiledPartial]
+    partial_cache*: PartialCache
     partial_compiler*: TemplateCompiler  # Compiles partial source in the template's language
 
     # Tag runtime handlers (for externalized tag implementations)
