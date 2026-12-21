@@ -9,8 +9,10 @@ import bytecode
 import vm_types
 import values
 import filters
+import lazy_values
 
 export vm_types
+export lazy_values.wrap_arena_node
 
 when defined(opcode_coverage):
   import std/exitprocs
@@ -100,117 +102,16 @@ template pop2_record_push0(vm: var VM) =
     vm.path_stack.add("")
 
 # ─── Arena-backed lazy values ────────────────────────────────────────
-# Container nodes travel through the VM as vmNode — just a NodeId — and
-# resolve against the arena on access, so an alias like
-# {% assign s = site %} costs nothing and s.title records the same
-# precise edge read site.title would. Scalars are always wrapped
-# eagerly, so every numeric, string, bool and null code path in the VM
-# behaves identically whether a value came from the arena or not.
-
-proc wrap_arena_node*(arena: Arena, id: NodeId): VMValue =
-  ## Scalars come back eager; containers stay lazy. A missing node is
-  ## null, matching Liquid's undefined semantics.
-  if id == InvalidNodeId:
-    return VMValue(kind: vmNull)
-  case arena.kind(id)
-  of nkNull: VMValue(kind: vmNull)
-  of nkBool: VMValue(kind: vmBool, boolVal: arena.getBool(id))
-  of nkInt: VMValue(kind: vmInt, intVal: arena.getInt(id))
-  of nkFloat: VMValue(kind: vmFloat, floatVal: arena.getFloat(id))
-  of nkString: VMValue(kind: vmString, stringVal: arena.getStr(id))
-  of nkArray, nkObject: VMValue(kind: vmNode, nodeVal: uint32(id))
+# See lazy_values. These are the same steps with the VM's own arena.
 
 proc wrap_node*(vm: VM, id: NodeId): VMValue =
   wrap_arena_node(vm.arena[], id)
 
-proc materialize_node*(vm: VM, id: NodeId): VMValue =
-  ## Deep-convert an arena subtree into an eager value. Records reads of
-  ## everything it touches — honest, because the caller consumes the
-  ## whole value (filters, comparisons, stringification).
-  let arena = vm.arena
-  case arena[].kind(id)
-  of nkNull: VMValue(kind: vmNull)
-  of nkBool: VMValue(kind: vmBool, boolVal: arena[].getBool(id))
-  of nkInt: VMValue(kind: vmInt, intVal: arena[].getInt(id))
-  of nkFloat: VMValue(kind: vmFloat, floatVal: arena[].getFloat(id))
-  of nkString: VMValue(kind: vmString, stringVal: arena[].getStr(id))
-  of nkArray:
-    var v = VMValue(kind: vmArray)
-    for child in arrItems(arena[], id):
-      v.arrayVal.add(vm.materialize_node(child))
-    v
-  of nkObject:
-    var v = VMValue(kind: vmObject)
-    for key, child in objPairs(arena[], id):
-      v.objectVal[key] = vm.materialize_node(child)
-    v
-
-proc has_lazy(v: VMValue): bool =
-  ## Does this value contain a vmNode anywhere? Eager containers built by
-  ## consumers (overlay groups) can mix lazy elements into eager arrays.
-  case v.kind
-  of vmNode: true
-  of vmArray:
-    for e in v.arrayVal:
-      if has_lazy(e): return true
-    false
-  of vmObject:
-    for _, e in v.objectVal:
-      if has_lazy(e): return true
-    false
-  else: false
-
-proc materialize*(vm: VM, v: VMValue): VMValue =
-  ## Resolve a lazy value into an eager one at the boundaries that
-  ## consume values wholesale; anything already eager passes through.
-  ## Also walks eager containers for lazy elements (an overlay group is
-  ## an eager array of wrapped nodes), rebuilding only when one is found.
-  if vm.arena == nil:
-    # No arena means no vmNode can exist anywhere in the value.
-    return v
-  case v.kind
-  of vmNode:
-    vm.materialize_node(NodeId(v.nodeVal))
-  of vmArray:
-    if not has_lazy(v): return v
-    var r = VMValue(kind: vmArray)
-    for e in v.arrayVal:
-      r.arrayVal.add(vm.materialize(e))
-    r
-  of vmObject:
-    if not has_lazy(v): return v
-    var r = VMValue(kind: vmObject)
-    for k, e in v.objectVal:
-      r.objectVal[k] = vm.materialize(e)
-    r
-  else:
-    v
+proc materialize*(vm: VM, v: VMValue): VMValue {.inline.} =
+  vm.arena.materialize(v)
 
 proc expand_node*(vm: VM, v: VMValue): VMValue =
-  ## Resolve a lazy value one level: an array becomes its elements, each
-  ## still lazy, and an empty object an eager one. An object with keys
-  ## stays a vmNode. Enough to iterate a value or to tell whether it is
-  ## empty, without reading what is inside it.
-  if v.kind != vmNode: return v
-  let
-    arena = vm.arena
-    id = NodeId(v.nodeVal)
-  case arena[].kind(id)
-  of nkArray:
-    var r = VMValue(kind: vmArray)
-    for child in arrItems(arena[], id):
-      r.arrayVal.add(vm.wrap_node(child))
-    r
-  of nkObject:
-    if arena[].nodes[uint32(id)].entryCount == 0:
-      discard arena[].objLen(id)     # any key at all would change this
-      VMValue(kind: vmObject)
-    else:
-      # It cannot become empty without losing its first entry, so that edge
-      # is the whole dependency. The length would be one on every field.
-      discard arena[].objGetVal(id, 0)
-      v
-  else: vm.wrap_node(id)
+  vm.arena.expand_node(v)
 
 proc operands(vm: VM, a, b: VMValue): (VMValue, VMValue) =
   ## Two values ready to compare. Equality consumes both wholesale, so
@@ -1360,24 +1261,14 @@ proc execute*(vm: var VM): string =
       # Arguments are popped in reverse order, so reverse them back
       args.reverse()
 
-      # Pop the value to filter. Filters have no arena access, so lazy
-      # values (and lazy arguments) materialize at this boundary — the
-      # filter consumes them wholesale either way.
-      var value = vm.pop()
+      # Lazy values go in as they are: apply_filter materializes them for
+      # every filter that has not asked for the arena.
+      let value = vm.pop()
       vm.pop_and_record()  # Record the value's path
-      value =
-        if value.kind == vmNode and vm.strings[inst.filterId] in shallow_filters:
-          vm.expand_node(value)
-        elif vm.arena != nil and vm.strings[inst.filterId] in shallow_filters:
-          value
-        else:
-          vm.materialize(value)
-      for i in 0 ..< args.len:
-        args[i] = vm.materialize(args[i])
 
       # A filter error propagates to the caller as-is; a library must not
       # echo to the host program's console on the way out.
-      vm.push(apply_filter(value, vm.strings[inst.filterId], args))
+      vm.push(apply_filter(vm.arena, value, vm.strings[inst.filterId], args))
       vm.push_path("")  # Filter result is computed, not direct context
     
     of opRange:

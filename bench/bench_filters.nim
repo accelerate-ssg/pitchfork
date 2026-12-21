@@ -179,8 +179,6 @@ proc workloads(): seq[Workload] =
   # ── dates ──────────────────────────────────────────────────────────
   result.add wl("date", "{{ stamp | date: \"%Y-%m-%d\" }}", iterations = 10_000)
   result.add wl("date_add", "{{ stamp | date_add: 3, \"days\" }}", iterations = 10_000)
-  # date_now reads the clock, so it is timed but never compared for output.
-  result.add wl("date_now", "{{ \"\" | date_now: \"%Y\" }}", iterations = 10_000)
 
   # ── misc ───────────────────────────────────────────────────────────
   result.add wl("default", "{{ nothing | default: \"none\" }}")

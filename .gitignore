@@ -17,6 +17,8 @@ test/vm
 test/mustache_spec
 test/handlebars
 test/test_nav
+test/mustache_arena
+test/liquid_arena
 
 # Compiled bench binaries
 bench/liquid_xbench
@@ -24,6 +26,7 @@ bench/liquid_xbench_prebuilt
 bench/mustache_bench
 bench/bench_vm
 bench/bench_compare
+bench/arena_filters_bench
 
 # Compiled library binaries (defensive)
 # (src/pitchfork deliberately absent: that name is the engine's source

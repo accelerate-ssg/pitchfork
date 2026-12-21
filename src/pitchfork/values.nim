@@ -1,25 +1,59 @@
-import tables, std/macros, sequtils, strutils, math, std/sets
+import tables, std/macros, sequtils, strutils, math
+import arena_context_store
 import bytecode
+import lazy_values
 export bytecode
 
 type
   Filter* = proc(value: VMValue, args: varargs[VMValue]): VMValue
 
+  LazyFilter* = proc(arena: ptr Arena, value: VMValue,
+                     args: varargs[VMValue]): VMValue
+    ## A filter that does its own reading. Value and arguments arrive
+    ## unread, possibly lazy or holding lazy elements, and it looks into
+    ## them with the procs of lazy_values. The arena is nil, and nothing
+    ## lazy, when the context is JSON.
+
 var filters* = initTable[string, Filter]()
+var lazy_filters* = initTable[string, LazyFilter]()
 
 proc register_filter*(name: string, handler: Filter) =
-  ## Register a custom filter function
+  ## Register a custom filter function. It is always handed whole values.
+  ## A name can be registered once, whichever kind of filter it is: taking
+  ## that of another filter, such as a built-in one, is a ValueError.
+  if name in filters:
+    raise newException(ValueError, "There is already a filter named '" & name & "'")
   filters[name] = handler
 
-var shallow_filters* = initHashSet[string]()
+proc register_lazy_filter*(name: string, whole: Filter, handler: LazyFilter) =
+  ## Register a filter in two forms: `whole` for JSON contexts, `handler`
+  ## for an arena. Both must give the same result.
+  register_filter(name, whole)
+  lazy_filters[name] = handler
+
+template register_lazy_filter*(name: string, handler: untyped) =
+  ## Register a filter that reads only what it needs from an arena. What
+  ## it reads is all the page comes to depend on, so whatever could change
+  ## its result must be read through lazy_values.
+  ##
+  ## A template, so that a JSON render calls the handler directly and not
+  ## through a second closure.
+  register_lazy_filter(name,
+    proc(value: VMValue, args: varargs[VMValue]): VMValue =
+      handler(nil, value, args),
+    handler)
 
 proc register_shallow_filter*(name: string, handler: Filter) =
   ## Register a filter that looks no further into its value than which
   ## elements an array has, or whether an object has any key. Rendering
   ## against an arena, it is handed the elements lazy and a non-empty
   ## object as a vmNode, so what those hold is not read on its account.
-  register_filter(name, handler)
-  shallow_filters.incl(name)
+  ## Its arguments are whole values.
+  register_lazy_filter(name, handler,
+    proc(arena: ptr Arena, value: VMValue, args: varargs[VMValue]): VMValue =
+      var whole: seq[VMValue]
+      for arg in args: whole.add(arena.materialize(arg))
+      handler(arena.expand_node(value), whole))
 
 # The window in which a double renders in plain notation. Outside it both
 # Ruby and Nim switch to an exponent, which the general renderer handles.
@@ -311,7 +345,7 @@ macro create_filter*(body: untyped): untyped =
     proc_def,      # Original proc with new name
     wrapper_proc,  # Wrapper proc with validation
     quote do:
-      filters[`proc_name_str`] = `original_name`
+      register_filter(`proc_name_str`, `original_name`)
   )
 
 when isMainModule:

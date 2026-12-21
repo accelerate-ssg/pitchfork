@@ -139,20 +139,6 @@ create_filter:
     except:
       result = value
 
-# Returns the current date/time
-create_filter:
-  proc date_now(value: VMValue, args: varargs[VMValue]): VMValue =
-    let format = if args.len > 0 and args[0].kind == vmString:
-      args[0].stringVal
-    else:
-      "%Y-%m-%d %H:%M:%S"
-    
-    # Through liquid_date_format, not DateTime.format: the argument is a
-    # strftime pattern like the `date` filter takes, and Nim's own format
-    # raises on the '%' rather than reading it. That made every call to
-    # this filter throw, the default format included.
-    result = VMValue(kind: vmString, stringVal: liquid_date_format(now(), format))
-
 # Adds time to a date
 create_filter:
   proc date_add(value: VMValue, args: varargs[VMValue]): VMValue =

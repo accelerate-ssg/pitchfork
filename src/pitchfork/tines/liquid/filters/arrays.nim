@@ -1,5 +1,16 @@
 import sequtils, algorithm, strutils, tables
+import arena_context_store
 import ../../../values
+import ../../../lazy_values
+
+# Most filters here only rearrange a list, or look at one field of each
+# element. Registered lazy, they read that much of an arena and hand the
+# elements on unread, so a page depends on what it shows of them and not on
+# everything they hold. join, and sort and uniq without a field, compare or
+# print whole elements and take whole values.
+#
+# After `elements`, a vmNode is an object. An element of the result can
+# still be a lazy array, so ask `kind_of` about those.
 
 proc natural_key*(v: VMValue): string =
   ## Comparison text for sort_natural. Same as rendering except for
@@ -17,28 +28,45 @@ proc natural_key*(v: VMValue): string =
 
 
 # Returns the first element of an array or first key-value pair of an object
-create_filter:
-  proc first(value: VMValue): VMValue =
-    case value.kind
-    of vmArray:
-      if value.arrayVal.len > 0: value.arrayVal[0]
-      else: VMValue(kind: vmNull)
-    of vmObject:
-      if value.objectVal.len > 0:
-        for k, v in value.objectVal:
-          return VMValue(kind: vmArray, arrayVal: @[
-            VMValue(kind: vmString, stringVal: k), v])
-      VMValue(kind: vmNull)
-    else: VMValue(kind: vmNull)
+proc first_filter(arena: ptr Arena, value: VMValue, args: varargs[VMValue]): VMValue =
+  if args.len != 0:
+    raise newException(ValueError, "first filter takes no arguments")
+  if value.kind == vmNode and arena.kind_of(value) == vmArray:
+    # Only this edge: a longer list still starts with the same element.
+    return wrap_arena_node(arena[], arena[].arrGetOrMiss(NodeId(value.nodeVal), 0))
+  let value = arena.expand_node(value)
+  case value.kind
+  of vmArray:
+    if value.arrayVal.len > 0: return value.arrayVal[0]
+  of vmObject:
+    for k, v in value.objectVal:
+      return VMValue(kind: vmArray, arrayVal: @[
+        VMValue(kind: vmString, stringVal: k), v])
+  of vmNode:
+    let id = NodeId(value.nodeVal)
+    return VMValue(kind: vmArray, arrayVal: @[
+      VMValue(kind: vmString, stringVal: arena[].objGetKey(id, 0)),
+      wrap_arena_node(arena[], arena[].objGetVal(id, 0))])
+  else: discard
+  VMValue(kind: vmNull)
+
+register_lazy_filter("first", first_filter)
 
 # Returns the last element of an array
-create_filter:
-  proc last(value: VMValue): VMValue =
-    case value.kind
-    of vmArray:
-      if value.arrayVal.len > 0: value.arrayVal[^1]
-      else: VMValue(kind: vmNull)
-    else: VMValue(kind: vmNull)
+proc last_filter(arena: ptr Arena, value: VMValue, args: varargs[VMValue]): VMValue =
+  if args.len != 0:
+    raise newException(ValueError, "last filter takes no arguments")
+  if value.kind == vmNode and arena.kind_of(value) == vmArray:
+    let
+      id = NodeId(value.nodeVal)
+      length = arena[].arrLen(id)
+    if length > 0:
+      return wrap_arena_node(arena[], arena[].arrGet(id, length - 1))
+  elif value.kind == vmArray and value.arrayVal.len > 0:
+    return value.arrayVal[^1]
+  VMValue(kind: vmNull)
+
+register_lazy_filter("last", last_filter)
 
 # Joins the elements of an array into a string separated by a delimiter
 create_filter:
@@ -66,476 +94,414 @@ create_filter:
     result = VMValue(kind: vmString, stringVal: joined)
 
 # Returns the size of an array or string or object
-create_filter:
-  proc size(value: VMValue): VMValue =
-    case value.kind
-    of vmArray:
-      result = VMValue(kind: vmInt, intVal: value.arrayVal.len.int64)
-    of vmString:
-      result = VMValue(kind: vmInt, intVal: value.stringVal.len.int64)
-    of vmObject:
-      result = VMValue(kind: vmInt, intVal: value.objectVal.len.int64)
-    else:
-      result = VMValue(kind: vmInt, intVal: 0)
+proc size_filter(arena: ptr Arena, value: VMValue, args: varargs[VMValue]): VMValue =
+  if args.len != 0:
+    raise newException(ValueError, "size filter takes no arguments")
+  let size = case value.kind
+    of vmArray: value.arrayVal.len
+    of vmString: value.stringVal.len
+    of vmObject: value.objectVal.len
+    of vmNode:
+      let id = NodeId(value.nodeVal)
+      if arena.kind_of(value) == vmArray: arena[].arrLen(id)
+      else: arena[].objLen(id)
+    else: 0
+  VMValue(kind: vmInt, intVal: size.int64)
+
+register_lazy_filter("size", size_filter)
+
+proc sort_on(items, keys: seq[VMValue],
+             compare: proc(a, b: VMValue): int): VMValue =
+  ## The items in the order of their keys. The keys are read up front, once
+  ## each, and not again for every comparison.
+  var pairs = newSeqOfCap[(VMValue, VMValue)](items.len)
+  for i, item in items: pairs.add((keys[i], item))
+  pairs.sort(proc(a, b: (VMValue, VMValue)): int = compare(a[0], b[0]))
+  result = VMValue(kind: vmArray, arrayVal: newSeqOfCap[VMValue](items.len))
+  for pair in pairs: result.arrayVal.add(pair[1])
+
+proc field_keys(arena: ptr Arena, items: seq[VMValue], name: string): seq[VMValue] =
+  ## The named field of each item, null where there is none. Whole, because
+  ## a comparison may look at all of it.
+  for item in items:
+    let key = arena.field(item, name)
+    result.add(if key.isNil: VMValue(kind: vmNull) else: arena.materialize(key))
+
+proc compare_fields(a, b: VMValue): int =
+  if a.kind == vmString and b.kind == vmString:
+    cmp(a.stringVal, b.stringVal)
+  elif a.kind == vmInt and b.kind == vmInt:
+    cmp(a.intVal, b.intVal)
+  elif a.kind == vmFloat and b.kind == vmFloat:
+    cmp(a.floatVal, b.floatVal)
+  else:
+    cmp(to_string(a), to_string(b))
+
+proc compare_nulls_last(a, b: VMValue): int =
+  if a.kind == vmNull and b.kind == vmNull: 0
+  elif a.kind == vmNull: 1
+  elif b.kind == vmNull: -1
+  else: compare_fields(a, b)
 
 # Sorts an array in ascending order
-create_filter:
-  proc sort(value: VMValue, args: varargs[VMValue]): VMValue =
-    if args.len > 1:
-      raise newException(ValueError, "sort filter takes at most 1 argument")
+proc sort_filter(arena: ptr Arena, value: VMValue, args: varargs[VMValue]): VMValue =
+  if args.len > 1:
+    raise newException(ValueError, "sort filter takes at most 1 argument")
+
+  # With a property, order by that field of each element
+  if args.len > 0 and args[0].kind == vmString:
+    let value = arena.elements(value)
     if value.kind != vmArray:
       return value
-    
-    var sorted = value.arrayVal
-    
-    # If there's a property argument, use sort_by logic
-    if args.len > 0 and args[0].kind == vmString:
-      let propName = args[0].stringVal
-      sorted.sort(proc(a, b: VMValue): int =
-        var aVal, bVal: VMValue
-        if a.kind == vmObject and propName in a.objectVal:
-          aVal = a.objectVal[propName]
-        else:
-          aVal = VMValue(kind: vmNull)
+    return sort_on(value.arrayVal,
+                   arena.field_keys(value.arrayVal, args[0].stringVal),
+                   compare_nulls_last)
 
-        if b.kind == vmObject and propName in b.objectVal:
-          bVal = b.objectVal[propName]
-        else:
-          bVal = VMValue(kind: vmNull)
+  let value = arena.materialize(value)
+  if value.kind != vmArray:
+    return value
+  var sorted = value.arrayVal
 
-        # Null-safe comparison: nulls sort last
-        if aVal.kind == vmNull and bVal.kind == vmNull: return 0
-        if aVal.kind == vmNull: return 1
-        if bVal.kind == vmNull: return -1
+  # No property argument - direct sort
+  # Check for incompatible types before sorting
+  if sorted.len > 1:
+    var hasString = false
+    var hasNumeric = false
+    var hasBool = false
+    var hasComplex = false
 
-        # Compare based on types
-        if aVal.kind == vmString and bVal.kind == vmString:
-          return cmp(aVal.stringVal, bVal.stringVal)
-        elif aVal.kind == vmInt and bVal.kind == vmInt:
-          return cmp(aVal.intVal, bVal.intVal)
-        elif aVal.kind == vmFloat and bVal.kind == vmFloat:
-          return cmp(aVal.floatVal, bVal.floatVal)
-        else:
-          return cmp(to_string(aVal), to_string(bVal))
-      )
-    else:
-      # No property argument - direct sort
-      # Check for incompatible types before sorting
-      if sorted.len > 1:
-        var hasString = false
-        var hasNumeric = false
-        var hasBool = false
-        var hasComplex = false
-        
-        for item in sorted:
-          case item.kind:
-          of vmString:
-            hasString = true
-          of vmInt, vmFloat:
-            hasNumeric = true
-          of vmBool:
-            hasBool = true
-          of vmArray, vmObject:
-            hasComplex = true
-          else:
-            discard
-        
-        # If we have complex types mixed with primitives, that's incompatible
-        if hasComplex and (hasString or hasNumeric or hasBool):
-          raise newException(ValueError, "Cannot sort array with incompatible types")
-        
-        # Arrays are also incompatible for direct sorting
-        if hasComplex:
-          var hasArray = false
-          for item in sorted:
-            if item.kind == vmArray:
-              hasArray = true
-              break
-          if hasArray:
-            raise newException(ValueError, "Cannot sort array with incompatible types")
-      
-      sorted.sort(proc(a, b: VMValue): int =
-        # Compare based on types
-        if a.kind == vmString and b.kind == vmString:
-          return cmp(a.stringVal, b.stringVal)
-        elif a.kind == vmInt and b.kind == vmInt:
-          return cmp(a.intVal, b.intVal)
-        elif a.kind == vmFloat and b.kind == vmFloat:
-          return cmp(a.floatVal, b.floatVal)
-        elif a.kind == vmBool and b.kind == vmBool:
-          return cmp(a.boolVal, b.boolVal)
-        # Mixed numeric types
-        elif a.kind in [vmInt, vmFloat] and b.kind in [vmInt, vmFloat]:
-          let aFloat = if a.kind == vmInt: a.intVal.float else: a.floatVal
-          let bFloat = if b.kind == vmInt: b.intVal.float else: b.floatVal
-          return cmp(aFloat, bFloat)
-        else:
-          # Different types - sort by string representation
-          return cmp(to_string(a), to_string(b))
-      )
-    
-    result = VMValue(kind: vmArray, arrayVal: sorted)
-
-# Reverses an array
-create_filter:
-  proc reverse(value: VMValue, args: varargs[VMValue]): VMValue =
-    if args.len > 0:
-      raise newException(ValueError, "reverse filter takes no arguments")
-    case value.kind
-    of vmArray:
-      var reversed = value.arrayVal
-      reversed.reverse()
-      result = VMValue(kind: vmArray, arrayVal: reversed)
-    of vmString:
-      var reversed = value.stringVal
-      reversed.reverse()
-      result = VMValue(kind: vmString, stringVal: reversed)
-    else:
-      result = value
-
-# Maps an attribute from each object in an array
-create_filter:
-  proc map(value: VMValue, args: varargs[VMValue]): VMValue =
-    if args.len != 1:
-      raise newException(ValueError, "map filter requires exactly 1 argument (property name)")
-    
-    # Handle undefined/null property name - treat as empty string
-    let propName = if args[0].kind == vmString:
-      args[0].stringVal
-    elif args[0].kind == vmNull:
-      ""  # Undefined property name - will never match, results in all nulls
-    else:
-      ""  # Invalid type - treat as empty string
-    
-    # Handle different input types
-    var inputArray: seq[VMValue]
-    case value.kind:
-    of vmArray:
-      inputArray = value.arrayVal
-    of vmObject:
-      # Single object treated as single-item array
-      inputArray = @[value]
-    else:
-      raise newException(ValueError, "map filter can only be applied to arrays or objects")
-    
-    # Check if we have problematic non-object items that should cause error
-    var hasNonObjects = false
-    for item in inputArray:
-      if item.kind != vmObject and item.kind != vmArray:
-        # Numbers, strings, etc. that can't be mapped
-        hasNonObjects = true
-        break
-    
-    if hasNonObjects:
-      raise newException(ValueError, "map filter requires all items to be objects or arrays")
-    
-    var mapped: seq[VMValue] = @[]
-    
-    proc mapItem(item: VMValue): seq[VMValue] =
-      if item.kind == vmObject:
-        if propName != "" and propName in item.objectVal:
-          @[item.objectVal[propName]]
-        else:
-          @[VMValue(kind: vmNull)]
-      elif item.kind == vmArray:
-        # Recursively map nested arrays
-        var nestedMapped: seq[VMValue] = @[]
-        for nestedItem in item.arrayVal:
-          nestedMapped.add(mapItem(nestedItem))
-        nestedMapped
-      else:
-        @[VMValue(kind: vmNull)]
-    
-    for item in inputArray:
-      mapped.add(mapItem(item))
-    
-    result = VMValue(kind: vmArray, arrayVal: mapped)
-
-# Removes nil values from an array, optionally by property
-create_filter:
-  proc compact(value: VMValue, args: varargs[VMValue]): VMValue =
-    # Check argument count first, regardless of value type
-    if args.len > 1:
-      raise newException(ValueError, "compact filter takes at most 1 argument")
-    
-    # If value is not an array, wrap in array (non-null values pass through)
-    if value.kind != vmArray:
-      if value.kind == vmNull:
-        return VMValue(kind: vmArray, arrayVal: @[])
-      return VMValue(kind: vmArray, arrayVal: @[value])
-    
-    # If a property name is provided, compact based on that property
-    if args.len == 1:
-      if args[0].kind != vmString:
-        return value
-      let propName = args[0].stringVal
-      var filtered: seq[VMValue]
-      for item in value.arrayVal:
-        if item.kind == vmObject and propName in item.objectVal:
-          let propValue = item.objectVal[propName]
-          if propValue.kind != vmNull:
-            filtered.add(item)
-        elif item.kind != vmObject:
-          # Non-objects are kept if property filtering is used
-          filtered.add(item)
-      result = VMValue(kind: vmArray, arrayVal: filtered)
-    else:
-      # No property name - just remove null values
-      let filtered = value.arrayVal.filterIt(it.kind != vmNull)
-      result = VMValue(kind: vmArray, arrayVal: filtered)
-
-# Concatenates arrays
-create_filter:
-  proc concat(value: VMValue, args: varargs[VMValue]): VMValue =
-    if args.len == 0:
-      raise newException(ValueError, "concat filter requires at least 1 argument")
-
-    # Validate arguments are arrays
-    for arg in args:
-      if arg.kind == vmNull:
-        raise newException(ValueError, "concat filter argument is undefined or null")
-      elif arg.kind != vmArray:
-        raise newException(ValueError, "concat filter arguments must be arrays")
-
-    # Helper to flatten nested arrays
-    proc flatten(arr: seq[VMValue]): seq[VMValue] =
-      for item in arr:
-        if item.kind == vmArray:
-          result.add(flatten(item.arrayVal))
-        else:
-          result.add(item)
-
-    # Convert left value to array, flattening nested arrays
-    var left: seq[VMValue]
-    case value.kind
-    of vmArray: left = flatten(value.arrayVal)
-    of vmNull: left = @[]
-    else: left = @[value]
-
-    for arg in args:
-      left.add(arg.arrayVal)
-
-    result = VMValue(kind: vmArray, arrayVal: left)
-
-# Returns unique elements from an array
-create_filter:
-  proc uniq(value: VMValue, args: varargs[VMValue]): VMValue =
-    if args.len > 1:
-      raise newException(ValueError, "uniq filter takes at most 1 argument")
-
-    if value.kind != vmArray:
-      return value
-
-    # Property-based deduplication
-    if args.len == 1 and args[0].kind == vmString:
-      let propName = args[0].stringVal
-      var unique: seq[VMValue] = @[]
-      var seenKeys: seq[string] = @[]
-      for item in value.arrayVal:
-        let keyVal = if item.kind == vmObject and propName in item.objectVal:
-          to_string(item.objectVal[propName])
-        else:
-          "\x00__nil__"  # Sentinel for missing property
-        if keyVal notin seenKeys:
-          seenKeys.add(keyVal)
-          unique.add(item)
-      result = VMValue(kind: vmArray, arrayVal: unique)
-    else:
-      # Value-based deduplication using string representation
-      var unique: seq[VMValue] = @[]
-      var seenKeys: seq[string] = @[]
-      for item in value.arrayVal:
-        # Build a unique key: kind + string representation
-        let key = $item.kind & ":" & to_string(item)
-        if key notin seenKeys:
-          seenKeys.add(key)
-          unique.add(item)
-      result = VMValue(kind: vmArray, arrayVal: unique)
-
-# Filters array based on a property value
-create_filter:
-  proc where(value: VMValue, args: varargs[VMValue]): VMValue =
-    # Check for empty or undefined value first
-    if value.kind == vmNull:
-      return VMValue(kind: vmArray, arrayVal: @[])
-      
-    if value.kind != vmArray:
-      raise newException(ValueError, "where filter can only be applied to arrays")
-    
-    if args.len > 2:
-      raise newException(ValueError, "where filter takes at most 2 arguments")
-    
-    if args.len < 1:
-      raise newException(ValueError, "where filter requires at least 1 argument (property name)")
-      
-    # Handle undefined/null first argument
-    if args[0].kind == vmNull:
-      return VMValue(kind: vmArray, arrayVal: @[])
-    
-    if args[0].kind != vmString:
-      raise newException(ValueError, "where filter requires at least 1 argument (property name)")
-    
-    let propName = args[0].stringVal
-    
-    if args.len == 1 or (args.len == 2 and args[1].kind == vmNull):
-      # Filter for objects that have the property with truthy value
-      # (also triggered when second argument is nil/undefined)
-      var filtered: seq[VMValue] = @[]
-      for item in value.arrayVal:
-        if item.kind == vmObject and propName in item.objectVal:
-          let propVal = item.objectVal[propName]
-          # In Liquid, where with one arg filters for truthy values
-          if propVal.kind != vmNull and not (propVal.kind == vmBool and not propVal.boolVal):
-            filtered.add(item)
-      result = VMValue(kind: vmArray, arrayVal: filtered)
-    else:
-      # Filter for objects where property equals value
-      let targetValue = args[1]
-      var filtered: seq[VMValue] = @[]
-      for item in value.arrayVal:
-        if item.kind == vmObject:
-          let hasProp = propName in item.objectVal
-          let itemPropValue = if hasProp: item.objectVal[propName]
-                             else: VMValue(kind: vmNull)
-          # Compare using liquid_eq semantics
-          var matches = false
-          if itemPropValue.kind == targetValue.kind:
-            case itemPropValue.kind
-            of vmNull: matches = true
-            of vmBool: matches = itemPropValue.boolVal == targetValue.boolVal
-            of vmInt: matches = itemPropValue.intVal == targetValue.intVal
-            of vmFloat: matches = itemPropValue.floatVal == targetValue.floatVal
-            of vmString: matches = itemPropValue.stringVal == targetValue.stringVal
-            else: discard
-          elif itemPropValue.kind == vmNull and targetValue.kind == vmNull:
-            matches = true
-          if matches:
-            filtered.add(item)
-      result = VMValue(kind: vmArray, arrayVal: filtered)
-
-# Sorts an array by a property of each element
-create_filter:
-  proc sort_by(value: VMValue, args: varargs[VMValue]): VMValue =
-    if value.kind != vmArray:
-      return value
-    
-    if args.len != 1 or args[0].kind != vmString:
-      raise newException(ValueError, "sort_by filter requires exactly 1 string argument (property name)")
-    
-    let propName = args[0].stringVal
-    var sorted = value.arrayVal
-    
-    sorted.sort(proc(a, b: VMValue): int =
-      var aVal, bVal: VMValue
-      if a.kind == vmObject and propName in a.objectVal:
-        aVal = a.objectVal[propName]
-      else:
-        aVal = VMValue(kind: vmNull)
-      
-      if b.kind == vmObject and propName in b.objectVal:
-        bVal = b.objectVal[propName]
-      else:
-        bVal = VMValue(kind: vmNull)
-      
-      # Compare based on types
-      if aVal.kind == vmString and bVal.kind == vmString:
-        return cmp(aVal.stringVal, bVal.stringVal)
-      elif aVal.kind == vmInt and bVal.kind == vmInt:
-        return cmp(aVal.intVal, bVal.intVal)
-      elif aVal.kind == vmFloat and bVal.kind == vmFloat:
-        return cmp(aVal.floatVal, bVal.floatVal)
-      else:
-        return cmp(to_string(aVal), to_string(bVal))
-    )
-    
-    result = VMValue(kind: vmArray, arrayVal: sorted)
-
-# Sorts an array using natural sort order
-create_filter:
-  proc sort_natural(value: VMValue, args: varargs[VMValue]): VMValue =
-    if args.len > 1:
-      raise newException(ValueError, "sort_natural filter takes at most 1 argument")
-    if value.kind != vmArray:
-      return value
-
-    # A property argument sorts by that key; without one — including when
-    # the argument is an undefined variable — the elements compare on their
-    # own text. Either way the comparison ignores case and puts nils last.
-    let propName = if args.len > 0 and args[0].kind == vmString: args[0].stringVal else: ""
-
-    proc sortKey(v: VMValue): VMValue =
-      if propName.len == 0:
-        return v
-      if v.kind == vmObject and propName in v.objectVal:
-        return v.objectVal[propName]
-      VMValue(kind: vmNull)
-
-    var sorted = value.arrayVal
-    sorted.sort(proc(a, b: VMValue): int =
-      let aKey = sortKey(a)
-      let bKey = sortKey(b)
-      if aKey.kind == vmNull and bKey.kind == vmNull: return 0
-      if aKey.kind == vmNull: return 1
-      if bKey.kind == vmNull: return -1
-      cmpIgnoreCase(natural_key(aKey), natural_key(bKey))
-    )
-
-    result = VMValue(kind: vmArray, arrayVal: sorted)
-
-# Sums all numeric values in an array
-create_filter:
-  proc sum(value: VMValue, args: varargs[VMValue]): VMValue =
-    if args.len > 1:
-      raise newException(ValueError, "sum filter takes at most 1 argument")
-    if value.kind != vmArray:
-      return VMValue(kind: vmInt, intVal: 0)
-    
-    let propName = if args.len > 0 and args[0].kind == vmString: args[0].stringVal else: ""
-    
-    # If property name is specified, validate that all items are objects
-    if propName != "":
-      for item in value.arrayVal:
-        if item.kind != vmObject:
-          raise newException(ValueError, "sum filter with property argument requires all items to be objects")
-    
-    var sumInt: int64 = 0
-    var sumFloat: float64 = 0.0
-    var hasFloat = false
-
-    proc addValue(val: VMValue) =
-      case val.kind
-      of vmInt:
-        sumInt += val.intVal
-        sumFloat += val.intVal.float
-      of vmFloat:
-        hasFloat = true
-        sumFloat += val.floatVal
+    for item in sorted:
+      case item.kind:
       of vmString:
-        try:
-          if '.' in val.stringVal:
-            hasFloat = true
-            sumFloat += val.stringVal.parseFloat()
-          else:
-            let intVal = val.stringVal.parseInt()
-            sumInt += intVal
-            sumFloat += intVal.float
-        except:
-          discard
-      of vmArray:
-        # Recursively sum nested arrays
-        for nestedItem in val.arrayVal:
-          addValue(nestedItem)
+        hasString = true
+      of vmInt, vmFloat:
+        hasNumeric = true
+      of vmBool:
+        hasBool = true
+      of vmArray, vmObject:
+        hasComplex = true
       else:
         discard
 
-    for item in value.arrayVal:
-      if propName != "":
-        if item.kind == vmObject and propName in item.objectVal:
-          addValue(item.objectVal[propName])
-      else:
-        addValue(item)
+    # If we have complex types mixed with primitives, that's incompatible
+    if hasComplex and (hasString or hasNumeric or hasBool):
+      raise newException(ValueError, "Cannot sort array with incompatible types")
 
-    if hasFloat:
-      result = VMValue(kind: vmFloat, floatVal: sumFloat)
+    # Arrays are also incompatible for direct sorting
+    if hasComplex:
+      var hasArray = false
+      for item in sorted:
+        if item.kind == vmArray:
+          hasArray = true
+          break
+      if hasArray:
+        raise newException(ValueError, "Cannot sort array with incompatible types")
+
+  sorted.sort(proc(a, b: VMValue): int =
+    # Compare based on types
+    if a.kind == vmString and b.kind == vmString:
+      return cmp(a.stringVal, b.stringVal)
+    elif a.kind == vmInt and b.kind == vmInt:
+      return cmp(a.intVal, b.intVal)
+    elif a.kind == vmFloat and b.kind == vmFloat:
+      return cmp(a.floatVal, b.floatVal)
+    elif a.kind == vmBool and b.kind == vmBool:
+      return cmp(a.boolVal, b.boolVal)
+    # Mixed numeric types
+    elif a.kind in [vmInt, vmFloat] and b.kind in [vmInt, vmFloat]:
+      let aFloat = if a.kind == vmInt: a.intVal.float else: a.floatVal
+      let bFloat = if b.kind == vmInt: b.intVal.float else: b.floatVal
+      return cmp(aFloat, bFloat)
     else:
-      result = VMValue(kind: vmInt, intVal: sumInt)
+      # Different types - sort by string representation
+      return cmp(to_string(a), to_string(b))
+  )
+
+  result = VMValue(kind: vmArray, arrayVal: sorted)
+
+register_lazy_filter("sort", sort_filter)
+
+# Reverses an array
+proc reverse_filter(arena: ptr Arena, value: VMValue, args: varargs[VMValue]): VMValue =
+  if args.len > 0:
+    raise newException(ValueError, "reverse filter takes no arguments")
+  let value = arena.elements(value)
+  case value.kind
+  of vmArray:
+    var reversed = value.arrayVal
+    reversed.reverse()
+    VMValue(kind: vmArray, arrayVal: reversed)
+  of vmString:
+    var reversed = value.stringVal
+    reversed.reverse()
+    VMValue(kind: vmString, stringVal: reversed)
+  else:
+    value
+
+register_lazy_filter("reverse", reverse_filter)
+
+# Maps an attribute from each object in an array
+proc add_mapped(arena: ptr Arena, item: VMValue, name: string,
+                into: var seq[VMValue]) =
+  let item = arena.elements(item)
+  if item.kind == vmArray:
+    for nested in item.arrayVal: arena.add_mapped(nested, name, into)
+  else:
+    let found = if name == "": nil else: arena.field(item, name)
+    into.add(if found.isNil: VMValue(kind: vmNull) else: found)
+
+proc map_filter(arena: ptr Arena, value: VMValue, args: varargs[VMValue]): VMValue =
+  if args.len != 1:
+    raise newException(ValueError, "map filter requires exactly 1 argument (property name)")
+
+  # An undefined or non-string property name never matches anything
+  let propName = if args[0].kind == vmString: args[0].stringVal else: ""
+
+  let value = arena.elements(value)
+  let items = case value.kind
+    of vmArray: value.arrayVal
+    of vmObject, vmNode: @[value]  # A single object is a list of one
+    else:
+      raise newException(ValueError, "map filter can only be applied to arrays or objects")
+
+  # Numbers, strings, etc. can't be mapped
+  for item in items:
+    if item.kind notin {vmObject, vmArray, vmNode}:
+      raise newException(ValueError, "map filter requires all items to be objects or arrays")
+
+  result = VMValue(kind: vmArray)
+  for item in items: arena.add_mapped(item, propName, result.arrayVal)
+
+register_lazy_filter("map", map_filter)
+
+# Removes nil values from an array, optionally by property
+proc compact_filter(arena: ptr Arena, value: VMValue, args: varargs[VMValue]): VMValue =
+  # Check argument count first, regardless of value type
+  if args.len > 1:
+    raise newException(ValueError, "compact filter takes at most 1 argument")
+
+  # If value is not an array, wrap in array (non-null values pass through)
+  let value = arena.elements(value)
+  if value.kind != vmArray:
+    return VMValue(kind: vmArray,
+                   arrayVal: if value.kind == vmNull: @[] else: @[value])
+
+  if args.len == 1 and args[0].kind != vmString:
+    return value
+
+  result = VMValue(kind: vmArray)
+  for item in value.arrayVal:
+    let keep =
+      if args.len == 0: item.kind != vmNull
+      elif arena.kind_of(item) != vmObject: true  # no field to go by
+      else:
+        let found = arena.field(item, args[0].stringVal)
+        not found.isNil and found.kind != vmNull
+    if keep: result.arrayVal.add(item)
+
+register_lazy_filter("compact", compact_filter)
+
+# Concatenates arrays
+proc add_flat(arena: ptr Arena, item: VMValue, into: var seq[VMValue]) =
+  let item = arena.elements(item)
+  if item.kind == vmArray:
+    for nested in item.arrayVal:
+      if nested.kind in {vmArray, vmNode}: arena.add_flat(nested, into)
+      else: into.add(nested)
+  else:
+    into.add(item)
+
+proc concat_filter(arena: ptr Arena, value: VMValue, args: varargs[VMValue]): VMValue =
+  if args.len == 0:
+    raise newException(ValueError, "concat filter requires at least 1 argument")
+
+  # Convert left value to array, flattening nested arrays
+  result = VMValue(kind: vmArray)
+  if value.kind != vmNull: arena.add_flat(value, result.arrayVal)
+  # The arguments must be arrays, and join as they are
+  for arg in args:
+    if arg.kind == vmNull:
+      raise newException(ValueError, "concat filter argument is undefined or null")
+    let list = arena.elements(arg)
+    if list.kind != vmArray:
+      raise newException(ValueError, "concat filter arguments must be arrays")
+    result.arrayVal.add(list.arrayVal)
+
+register_lazy_filter("concat", concat_filter)
+
+# Returns unique elements from an array
+proc uniq_filter(arena: ptr Arena, value: VMValue, args: varargs[VMValue]): VMValue =
+  if args.len > 1:
+    raise newException(ValueError, "uniq filter takes at most 1 argument")
+
+  # Without a property the elements are compared whole
+  let by_field = args.len == 1 and args[0].kind == vmString
+  let value = if by_field: arena.elements(value) else: arena.materialize(value)
+  if value.kind != vmArray:
+    return value
+
+  result = VMValue(kind: vmArray)
+  var seenKeys: seq[string] = @[]
+  for item in value.arrayVal:
+    let key =
+      if by_field:
+        let found = arena.field(item, args[0].stringVal)
+        if found.isNil: "\x00__nil__"  # Sentinel for missing property
+        else: to_string(arena.materialize(found))
+      else:
+        # Build a unique key: kind + string representation
+        $item.kind & ":" & to_string(item)
+    if key notin seenKeys:
+      seenKeys.add(key)
+      result.arrayVal.add(item)
+
+register_lazy_filter("uniq", uniq_filter)
+
+# Filters array based on a property value
+proc where_filter(arena: ptr Arena, value: VMValue, args: varargs[VMValue]): VMValue =
+  # Check for empty or undefined value first
+  if value.kind == vmNull:
+    return VMValue(kind: vmArray, arrayVal: @[])
+
+  let value = arena.elements(value)
+  if value.kind != vmArray:
+    raise newException(ValueError, "where filter can only be applied to arrays")
+
+  if args.len > 2:
+    raise newException(ValueError, "where filter takes at most 2 arguments")
+
+  if args.len < 1:
+    raise newException(ValueError, "where filter requires at least 1 argument (property name)")
+
+  # Handle undefined/null first argument
+  if args[0].kind == vmNull:
+    return VMValue(kind: vmArray, arrayVal: @[])
+
+  if args[0].kind != vmString:
+    raise newException(ValueError, "where filter requires at least 1 argument (property name)")
+
+  let propName = args[0].stringVal
+  # Without a target, or with an undefined one, any truthy value will do
+  let target = if args.len == 2: args[1] else: VMValue(kind: vmNull)
+
+  result = VMValue(kind: vmArray, arrayVal: @[])
+  for item in value.arrayVal:
+    let found = arena.field(item, propName)
+    if found.isNil or found.kind == vmNull: continue
+    let matches =
+      if target.kind == vmNull:
+        found.kind != vmBool or found.boolVal
+      elif found.kind != target.kind: false
+      else:
+        # A list or an object never matches, lazy or not
+        case found.kind
+        of vmBool: found.boolVal == target.boolVal
+        of vmInt: found.intVal == target.intVal
+        of vmFloat: found.floatVal == target.floatVal
+        of vmString: found.stringVal == target.stringVal
+        else: false
+    if matches: result.arrayVal.add(item)
+
+register_lazy_filter("where", where_filter)
+
+# Sorts an array by a property of each element
+proc sort_by_filter(arena: ptr Arena, value: VMValue, args: varargs[VMValue]): VMValue =
+  let value = arena.elements(value)
+  if value.kind != vmArray:
+    return value
+
+  if args.len != 1 or args[0].kind != vmString:
+    raise newException(ValueError, "sort_by filter requires exactly 1 string argument (property name)")
+
+  sort_on(value.arrayVal, arena.field_keys(value.arrayVal, args[0].stringVal),
+          compare_fields)
+
+register_lazy_filter("sort_by", sort_by_filter)
+
+# Sorts an array using natural sort order
+proc sort_natural_filter(arena: ptr Arena, value: VMValue, args: varargs[VMValue]): VMValue =
+  if args.len > 1:
+    raise newException(ValueError, "sort_natural filter takes at most 1 argument")
+
+  # A property argument sorts by that key; without one — including when
+  # the argument is an undefined variable — the elements compare on their
+  # own text. Either way the comparison ignores case and puts nils last.
+  let propName = if args.len > 0 and args[0].kind == vmString: args[0].stringVal else: ""
+  let value = if propName.len > 0: arena.elements(value) else: arena.materialize(value)
+  if value.kind != vmArray:
+    return value
+
+  var keys = if propName.len > 0: arena.field_keys(value.arrayVal, propName)
+             else: value.arrayVal
+  for key in keys.mitems:
+    if key.kind != vmNull:
+      key = VMValue(kind: vmString, stringVal: natural_key(key))
+  sort_on(value.arrayVal, keys, proc(a, b: VMValue): int =
+    if a.kind == vmNull or b.kind == vmNull: compare_nulls_last(a, b)
+    else: cmpIgnoreCase(a.stringVal, b.stringVal))
+
+register_lazy_filter("sort_natural", sort_natural_filter)
+
+# Sums all numeric values in an array
+type Total = object
+  ints: int64
+  floats: float64
+  has_float: bool
+
+proc add_to(arena: ptr Arena, total: var Total, val: VMValue) =
+  case val.kind
+  of vmInt:
+    total.ints += val.intVal
+    total.floats += val.intVal.float
+  of vmFloat:
+    total.has_float = true
+    total.floats += val.floatVal
+  of vmString:
+    try:
+      if '.' in val.stringVal:
+        total.has_float = true
+        total.floats += val.stringVal.parseFloat()
+      else:
+        let parsed = val.stringVal.parseInt()
+        total.ints += parsed
+        total.floats += parsed.float
+    except:
+      discard
+  of vmArray:
+    # Recursively sum nested arrays
+    for nested in val.arrayVal: arena.add_to(total, nested)
+  of vmNode:
+    let list = arena.elements(val)
+    if list.kind == vmArray: arena.add_to(total, list)
+  else:
+    discard
+
+proc sum_filter(arena: ptr Arena, value: VMValue, args: varargs[VMValue]): VMValue =
+  if args.len > 1:
+    raise newException(ValueError, "sum filter takes at most 1 argument")
+  let value = arena.elements(value)
+  if value.kind != vmArray:
+    return VMValue(kind: vmInt, intVal: 0)
+
+  let propName = if args.len > 0 and args[0].kind == vmString: args[0].stringVal else: ""
+
+  # If property name is specified, validate that all items are objects
+  if propName != "":
+    for item in value.arrayVal:
+      if arena.kind_of(item) != vmObject:
+        raise newException(ValueError, "sum filter with property argument requires all items to be objects")
+
+  var total: Total
+  if propName == "":
+    arena.add_to(total, value)
+  else:
+    for item in value.arrayVal:
+      let val = arena.field(item, propName)
+      if not val.isNil: arena.add_to(total, val)
+
+  if total.has_float:
+    VMValue(kind: vmFloat, floatVal: total.floats)
+  else:
+    VMValue(kind: vmInt, intVal: total.ints)
+
+register_lazy_filter("sum", sum_filter)
