@@ -278,6 +278,21 @@ when isMainModule:
       check render("{% if a == b %}same{% endif %}{% if a == c %}!{% endif %}", arena, root) ==
         "same"
 
+    test "comparisons joined by and/or each read their operands":
+      var (arena, root) = arenaFrom(%*{"one": 1, "two": 2, "other": 3})
+      let oneNode = arena.objGet(root, "one")
+      let twoNode = arena.objGet(root, "two")
+      let otherNode = arena.objGet(root, "other")
+      arena.clearTracking()
+      arena.pushConsumer(11)
+      check render("{% if one == 1 and two == 2 %}yes{% else %}no{% endif %}" &
+                   "{% if one == 2 or two > 1 %}yes{% else %}no{% endif %}", arena, root) ==
+        "yesyes"
+      arena.popConsumer()
+      check oneNode in arena.readSet(11)
+      check twoNode in arena.readSet(11)
+      check otherNode notin arena.readSet(11)
+
     test "overlays shadow the context root":
       var (arena, root) = arenaFrom(%*{"title": "from context", "posts": [{"title": "from item"}]})
       let item = arena.arrGet(arena.objGet(root, "posts"), 0)

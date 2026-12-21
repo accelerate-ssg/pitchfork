@@ -676,6 +676,43 @@ suite "Logical Operators":
     let output = render_template(source, data)
     check output == "no"
 
+  test "Comparisons bind tighter than and/or":
+    let none = initTable[string, VMValue]()
+    check render_template("{% if 1 == 1 and 2 == 2 %}yes{% else %}no{% endif %}", none) == "yes"
+    check render_template("{% if 1 == 2 or 2 == 2 %}yes{% else %}no{% endif %}", none) == "yes"
+    check render_template("{% if 1 == 1 and 2 == 3 %}yes{% else %}no{% endif %}", none) == "no"
+    check render_template("{% if 2 > 1 and 3 > 2 %}yes{% else %}no{% endif %}", none) == "yes"
+    check render_template("{% if 'abc' contains 'b' and 1 < 2 %}yes{% else %}no{% endif %}", none) == "yes"
+    let data = {"one": vmInt(1), "two": vmInt(2)}.toTable
+    check render_template("{% if one == 1 and two == 2 %}yes{% else %}no{% endif %}", data) == "yes"
+    check render_template("{% if one != 1 or two != 2 %}yes{% else %}no{% endif %}", data) == "no"
+
+  test "Comparisons joined by and/or in elsif and unless":
+    let none = initTable[string, VMValue]()
+    check render_template("{% if 1 == 2 %}a{% elsif 1 == 1 and 2 == 2 %}b{% endif %}", none) == "b"
+    check render_template("{% unless 1 == 1 and 2 == 2 %}a{% else %}b{% endunless %}", none) == "b"
+
+  test "And/or group right to left with no precedence between them":
+    for (a, b, c) in [(true, true, true), (true, true, false), (true, false, true),
+                      (true, false, false), (false, true, true), (false, true, false),
+                      (false, false, true), (false, false, false)]:
+      let data = {"a": vmBool(a), "b": vmBool(b), "c": vmBool(c)}.toTable
+      checkpoint $a & " " & $b & " " & $c
+      check render_template("{% if a or b and c %}T{% else %}F{% endif %}", data) ==
+        (if a or (b and c): "T" else: "F")
+      check render_template("{% if a and b or c %}T{% else %}F{% endif %}", data) ==
+        (if a and (b or c): "T" else: "F")
+
+  test "Parentheses group a condition":
+    let none = initTable[string, VMValue]()
+    check render_template("{% if (false or true) and false %}yes{% else %}no{% endif %}", none) == "no"
+    check render_template("{% if (1 == 2 or 2 == 2) and 3 == 3 %}yes{% else %}no{% endif %}", none) == "yes"
+
+  test "Not applies to the comparison it precedes":
+    let none = initTable[string, VMValue]()
+    check render_template("{% if not false and false %}yes{% else %}no{% endif %}", none) == "no"
+    check render_template("{% if not 1 == 2 and 2 == 2 %}yes{% else %}no{% endif %}", none) == "yes"
+
 suite "For Loop Limit/Offset":
   test "For with limit":
     let source = "{% for i in items limit: 2 %}{{ i }} {% endfor %}"
@@ -900,6 +937,15 @@ suite "Access Tracking":
     check output == ""
     check "a" in accessed
     check "b" in accessed
+
+  test "Comparisons joined by and track every operand":
+    let data = {"a": vmInt(1), "b": vmInt(2), "c": vmInt(3)}.toTable
+    let (output, accessed) = render_tracked_template(
+      "{% if a == 1 and b == 2 %}yes{% endif %}", data)
+    check output == "yes"
+    check "a" in accessed
+    check "b" in accessed
+    check "c" notin accessed
 
   test "Assign from context then use":
     let data = {"original": vmString("value")}.toTable
