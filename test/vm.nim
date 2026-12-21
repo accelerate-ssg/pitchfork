@@ -479,6 +479,52 @@ suite "VM Filters":
     let output = render_template(source, data)
     check output == "5"
 
+suite "Date filter":
+  proc date(value: VMValue, format: string): string =
+    render_template("{{ d | date: '" & format & "' }}", {"d": value}.toTable)
+
+  test "A time with an offset stays in that offset":
+    check date(vmString("2024-01-07T23:30:00+01:00"), "%Y-%m-%d %H:%M") == "2024-01-07 23:30"
+    check date(vmString("2024-01-07T23:30:00-05:00"), "%Y-%m-%d %H:%M") == "2024-01-07 23:30"
+    check date(vmString("2024-01-07T23:30:00Z"), "%Y-%m-%d %H:%M") == "2024-01-07 23:30"
+
+  test "The day does not move when UTC is on another day":
+    check date(vmString("2024-01-07T00:30:00+01:00"), "%Y/%m/%d %a %j") == "2024/01/07 Sun 007"
+    check date(vmString("2024-01-07T23:30:00-05:00"), "%Y/%m/%d %a %j") == "2024/01/07 Sun 007"
+    check date(vmString("2024-12-31T19:00:00-05:00"), "%Y") == "2024"
+
+  test "The offset is shown as written":
+    check date(vmString("2024-01-07T23:30:00+01:00"), "%z %:z [%Z]") == "+0100 +01:00 []"
+    check date(vmString("2024-01-07T23:30:00-05:00"), "%z %:z [%Z]") == "-0500 -05:00 []"
+    check date(vmString("2024-01-07T23:30:00+05:30"), "%z %:z [%Z]") == "+0530 +05:30 []"
+    check date(vmString("2024-01-07T23:30:00Z"), "%z %:z [%Z]") == "+0000 +00:00 [UTC]"
+    check date(vmString("2024-01-07T23:30:00+00:00"), "%z %:z [%Z]") == "+0000 +00:00 [UTC]"
+
+  test "The offset does not change the instant":
+    check date(vmString("2024-01-07T23:30:00+01:00"), "%s") == "1704666600"
+    check date(vmString("2024-01-07T23:30:00-05:00"), "%s") == "1704688200"
+    check date(vmString("2024-01-07T23:30:00Z"), "%s") == "1704670200"
+
+  test "A time without an offset is taken as written":
+    check date(vmString("2024-01-07"), "%Y-%m-%d %H:%M %z %Z") == "2024-01-07 00:00 +0000 UTC"
+    check date(vmString("2024-01-07 23:30:00"), "%Y-%m-%d %H:%M %z") == "2024-01-07 23:30 +0000"
+    check date(vmString("March 14, 2016"), "%b %d, %y %H:%M") == "Mar 14, 16 00:00"
+
+  test "A timestamp is in UTC":
+    check date(vmInt(1704670200), "%Y-%m-%d %H:%M %z %Z") == "2024-01-07 23:30 +0000 UTC"
+    check date(vmString("1704670200"), "%Y-%m-%d %H:%M %z %Z") == "2024-01-07 23:30 +0000 UTC"
+
+  test "A colon not followed by z passes through":
+    check date(vmString("2024-01-07"), "%:|%:x") == "%:|%:x"
+
+  test "date_add keeps the offset it was given":
+    proc add(value, args: string): string =
+      render_template("{{ '" & value & "' | date_add: " & args & " }}", initTable[string, VMValue]())
+    check add("2024-01-07T23:30:00+01:00", "1, 'hours'") == "2024-01-08T00:30:00+01:00"
+    check add("2024-01-07T23:30:00-05:00", "1, 'days'") == "2024-01-08T23:30:00-05:00"
+    check add("2024-01-07T23:30:00Z", "1, 'hours'") == "2024-01-08T00:30:00Z"
+    check add("2024-01-07", "1, 'days'") == "2024-01-08T00:00:00Z"
+
 suite "VM Complex Templates":
   test "Blog post template":
     let source = """<article>
@@ -1021,3 +1067,13 @@ suite "Access Tracking":
     let (output, accessed) = render_tracked_template("{{ items.size }}", {"items": items}.toTable)
     check output == "2"
     check "items.size" in accessed
+
+  test "Date filter tracks the date it formats":
+    var post = initOrderedTable[string, VMValue]()
+    post["date"] = vmString("2024-01-07T00:30:00+01:00")
+    post["title"] = vmString("unused")
+    let (output, accessed) = render_tracked_template("{{ post.date | date: '%Y-%m-%d' }}",
+      {"post": vmObject(post)}.toTable)
+    check output == "2024-01-07"
+    check "post.date" in accessed
+    check "post.title" notin accessed
