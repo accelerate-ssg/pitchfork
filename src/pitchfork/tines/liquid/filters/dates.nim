@@ -1,6 +1,52 @@
 import times, strutils
 import ../../../values
 
+const
+  with_offset = initTimeFormat("yyyy-MM-dd'T'HH:mm:sszzz")
+  without_offset = [initTimeFormat("yyyy-MM-dd HH:mm:ss"),
+                    initTimeFormat("yyyy-MM-dd"),
+                    initTimeFormat("MMMM d, yyyy"), initTimeFormat("MMMM dd, yyyy"),
+                    initTimeFormat("MMM d, yyyy"), initTimeFormat("MMM dd, yyyy"),
+                    initTimeFormat("d MMMM yyyy"), initTimeFormat("dd MMMM yyyy")]
+
+proc offset_text(seconds_east: int, colon: bool): string =
+  result = if seconds_east < 0: "-" else: "+"
+  result.add intToStr(abs(seconds_east) div 3600, 2)
+  if colon:
+    result.add ':'
+  result.add intToStr(abs(seconds_east) div 60 mod 60, 2)
+
+proc fixed_offset(seconds_east: int): Timezone =
+  if seconds_east == 0:
+    return utc()
+  let west = -seconds_east
+  proc zoned(time: Time): ZonedTime =
+    ZonedTime(time: time, utcOffset: west, isDst: false)
+  proc zoned_from_wall_clock(wall_clock: Time): ZonedTime =
+    ZonedTime(time: wall_clock + initDuration(seconds = west), utcOffset: west, isDst: false)
+  newTimezone(offset_text(seconds_east, colon = true), zoned, zoned_from_wall_clock)
+
+proc parse_date(input: string, dt: var DateTime): bool =
+  ## A time with an offset keeps it, as Ruby's `Time.parse` does. One without
+  ## is taken as written, where Ruby would take the server's zone.
+  try:
+    dt = parse(input, with_offset, utc())
+    # `parse` converts a parsed offset into the zone it is given, so the
+    # offset is read back from the text: "Z" or a trailing "+hh:mm".
+    if not input.endsWith("Z"):
+      let offset = input[^6..^1]
+      let seconds = parseInt(offset[1..2]) * 3600 + parseInt(offset[4..5]) * 60
+      dt = dt.toTime.inZone(fixed_offset(if offset[0] == '-': -seconds else: seconds))
+    return true
+  except CatchableError:
+    discard
+  for fmt in without_offset:
+    try:
+      dt = parse(input, fmt, utc())
+      return true
+    except CatchableError:
+      discard
+
 proc liquid_date_format(dt: DateTime, format: string): string =
   ## Format a DateTime with Liquid/strftime format directives.
   ## Processes directives one at a time, building the output string directly.
@@ -65,11 +111,21 @@ proc liquid_date_format(dt: DateTime, format: string): string =
         result.add(align($(dt.yearday + 1), 3, '0'))
         i += 2
       of 'Z':
-        result.add(dt.format("zzz"))
+        # Ruby has no name for a numeric offset other than UTC's, and prints
+        # nothing.
+        if dt.utcOffset == 0:
+          result.add("UTC")
         i += 2
       of 'z':
-        result.add(dt.format("zzz"))
+        result.add(offset_text(-dt.utcOffset, colon = false))
         i += 2
+      of ':':
+        if i + 2 < format.len and format[i + 2] == 'z':
+          result.add(offset_text(-dt.utcOffset, colon = true))
+          i += 3
+        else:
+          result.add(format[i..i+1])
+          i += 2
       else:
         # Unknown directive — pass through as-is
         result.add(format[i..i+1])
@@ -114,22 +170,9 @@ create_filter:
           parsedAsTimestamp = true
         except:
           discard
-      if not parsedAsTimestamp:
-        # Try various date formats
-        var parsed = false
-        for fmt in ["yyyy-MM-dd'T'HH:mm:sszzz", "yyyy-MM-dd HH:mm:ss",
-                     "yyyy-MM-dd", "MMMM d, yyyy", "MMMM dd, yyyy",
-                     "MMM d, yyyy", "MMM dd, yyyy",
-                     "d MMMM yyyy", "dd MMMM yyyy"]:
-          try:
-            dt = parse(input, fmt, utc())
-            parsed = true
-            break
-          except:
-            discard
-        if not parsed:
-          result = value
-          return
+      if not parsedAsTimestamp and not parse_date(input, dt):
+        result = value
+        return
     else:
       result = value
       return
@@ -158,14 +201,9 @@ create_filter:
     
     try:
       var dt: DateTime
-      try:
-        dt = parse(input, "yyyy-MM-dd'T'HH:mm:sszzz")
-      except:
-        try:
-          dt = parse(input, "yyyy-MM-dd HH:mm:ss")  
-        except:
-          dt = parse(input, "yyyy-MM-dd")
-      
+      if not parse_date(input, dt):
+        return value
+
       let newDt = case unit.toLower()
       of "seconds", "second", "s":
         dt + initDuration(seconds = amount)

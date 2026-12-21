@@ -396,6 +396,22 @@ when isMainModule:
       check otherNode notin reads
       check arena.iterateSet(7).len == 0
 
+    test "a date keeps its offset and the page reads only that date":
+      let data = %*{"post": {"date": "2024-01-07T00:30:00+01:00", "title": "T"}}
+      const templ = "{{ post.date | date: '%Y-%m-%d %H:%M %z' }}"
+      var (arena, root) = arenaFrom(data)
+      let post = arena.objGet(root, "post")
+      let dateNode = arena.objGet(post, "date")
+      let titleNode = arena.objGet(post, "title")
+      arena.clearTracking()
+      arena.pushConsumer(11)
+      check render(templ, arena, root) == "2024-01-07 00:30 +0100"
+      arena.popConsumer()
+      check render(templ, data) == "2024-01-07 00:30 +0100"
+      check dateNode in arena.readSet(11)
+      check titleNode notin arena.readSet(11)
+      check arena.iterateSet(11).len == 0
+
     test "a list filter reads the field it needs and no other":
       # test/liquid_arena.nim has the full suite.
       var (arena, root) = arenaFrom(%*{"posts": [{"title": "one", "tag": "x", "body": "b"}]})
