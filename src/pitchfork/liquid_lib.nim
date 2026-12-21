@@ -302,6 +302,21 @@ when isMainModule:
       check twoNode in arena.readSet(11)
       check otherNode notin arena.readSet(11)
 
+    test "an ordering comparison with a missing field is false and reads only that object":
+      var (arena, root) = arenaFrom(%*{"page": {"title": "t"}, "other": {"count": 1}})
+      let page = arena.objGet(root, "page")
+      let titleNode = arena.objGet(page, "title")
+      let otherNode = arena.objGet(root, "other")
+      arena.clearTracking()
+      arena.pushConsumer(12)
+      check render("{% if page.count > 0 %}pos{% else %}notpos{% endif %}" &
+                   "{% if page.count.size <= 1 %}le{% else %}notle{% endif %}", arena, root) ==
+        "notposnotle"
+      arena.popConsumer()
+      check page in arena.iterateSet(12)
+      check titleNode notin arena.readSet(12)
+      check otherNode notin arena.readSet(12)
+
     test "overlays shadow the context root":
       var (arena, root) = arenaFrom(%*{"title": "from context", "posts": [{"title": "from item"}]})
       let item = arena.arrGet(arena.objGet(root, "posts"), 0)

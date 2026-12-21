@@ -176,6 +176,28 @@ suite "VM Conditionals":
     check render_template(source, {"age": vmInt(18)}.toTable) == "Minor"
     check render_template(source, {"age": vmInt(16)}.toTable) == "Minor"
 
+  test "Ordering comparisons with nil are false":
+    let data = {"count": vmInt(3), "page": make_object(("title", vmString("t")))}.toTable
+    for op in ["<", "<=", ">", ">="]:
+      for (left, right) in [("missing", "1"), ("1", "missing"), ("nil", "count"),
+                            ("missing", "nil"), ("page.count", "0")]:
+        let source = "{% if " & left & " " & op & " " & right & " %}yes{% else %}no{% endif %}"
+        checkpoint source
+        check render_template(source, data) == "no"
+    check render_template("{% unless page.count > 0 %}none{% endunless %}", data) == "none"
+
+  test "Size of a missing variable renders empty and compares false":
+    let data = initTable[string, VMValue]()
+    check render_template("[{{ missing.size }}]" &
+      "{% if missing.size > 0 %}pos{% else %}notpos{% endif %}", data) == "[]notpos"
+
+  test "Ordering comparisons of a string with a number still raise":
+    let data = {"text": vmString("abc"), "count": vmInt(3)}.toTable
+    expect ValueError:
+      discard render_template("{% if text > 1 %}yes{% endif %}", data)
+    expect ValueError:
+      discard render_template("{% if count < 'abc' %}yes{% endif %}", data)
+
   test "If-else nested in a false if renders nothing":
     let data = {"x": vmString("a")}.toTable
     check render_template("{% if false %}<{% if x == 'a' %}A{% else %}B{% endif %}>{% endif %}", data) == ""
@@ -977,6 +999,14 @@ suite "Access Tracking":
     check "a" in accessed
     check "b" in accessed
     check "c" notin accessed
+
+  test "An ordering comparison with nil tracks the path it read":
+    let data = {"page": make_object(("title", vmString("t")))}.toTable
+    let (output, accessed) = render_tracked_template(
+      "{% if page.count > 0 %}yes{% else %}no{% endif %}", data)
+    check output == "no"
+    check "page.count" in accessed
+    check "page.title" notin accessed
 
   test "Assign from context then use":
     let data = {"original": vmString("value")}.toTable
