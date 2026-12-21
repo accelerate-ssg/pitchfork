@@ -47,6 +47,23 @@ proc render*(bytecode: seq[Instruction], strings: seq[string],
                            unsafeAddr data, unsafeAddr partials)
   result = vm.execute()
 
+proc render*(bytecode: seq[Instruction], strings: seq[string],
+            constants: seq[VMValue], arena: ptr Arena, context_root: NodeId,
+            overlays: Table[string, VMValue] = initTable[string, VMValue](),
+            partials: Table[string, string] = initTable[string, string]()): string =
+  ## Render compiled Mustache bytecode against an arena-backed context.
+  ## The root sits at the bottom of the context stack as a lazy value, so
+  ## a name looks in each enclosing section and then in the root, reading
+  ## one edge at a time, and a section reads which elements it has but not
+  ## what is in them. Every read, misses included, lands in the arena's
+  ## access log under whichever consumer the caller has pushed. Overlays
+  ## shadow the root, for per-page values like item and items.
+  var vm = new_vm(bytecode, strings, constants,
+                  unsafeAddr overlays, unsafeAddr partials, arena)
+  vm.partial_compiler = mustache_partial_compiler
+  vm.ctx_stack.add(wrap_arena_node(arena[], context_root))
+  result = vm.execute()
+
 proc render_tracked*(bytecode: seq[Instruction], strings: seq[string],
                      constants: seq[VMValue], root: VMValue, data: Table[string, VMValue],
                      partials: Table[string, string] = initTable[string, string]()):

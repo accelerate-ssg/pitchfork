@@ -396,6 +396,19 @@ when isMainModule:
       check otherNode notin reads
       check arena.iterateSet(7).len == 0
 
+    test "a list filter reads the field it needs and no other":
+      # test/liquid_arena.nim has the full suite.
+      var (arena, root) = arenaFrom(%*{"posts": [{"title": "one", "tag": "x", "body": "b"}]})
+      let post = arena.arrGet(arena.objGet(root, "posts"), 0)
+      let tagNode = arena.objGet(post, "tag")
+      let bodyNode = arena.objGet(post, "body")
+      arena.clearTracking()
+      arena.pushConsumer(10)
+      check render("{{ posts | where: 'tag', 'x' | size }}", arena, root) == "1"
+      arena.popConsumer()
+      check tagNode in arena.readSet(10)
+      check bodyNode notin arena.readSet(10)
+
     test "a missed lookup records an iterate on the root":
       var (arena, root) = arenaFrom(%*{"present": 1})
       arena.clearTracking()

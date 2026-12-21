@@ -62,9 +62,8 @@ proc mustache_section_normalizer(value: VMValue, args: varargs[VMValue]): VMValu
   of vmObject:
     if value.objectVal.len > 0: items.add(value)
   of vmNode:
-    # Unreachable: opCallFilter materializes a lazy value before it
-    # reaches a filter, because filters have no arena access. Named
-    # rather than left to an else so the invariant is visible here.
+    # An object with something in it, still lazy: as a shallow filter this
+    # gets arrays expanded and empty objects eager.
     items.add(value)
   VMValue(kind: vmArray, arrayVal: items)
 
@@ -81,8 +80,8 @@ proc mustache_block_normalizer(value: VMValue, args: varargs[VMValue]): VMValue 
     items.add(value)
   VMValue(kind: vmArray, arrayVal: items)
 
-register_filter(mustache_section_filter, mustache_section_normalizer)
-register_filter(mustache_block_filter, mustache_block_normalizer)
+register_shallow_filter(mustache_section_filter, mustache_section_normalizer)
+register_shallow_filter(mustache_block_filter, mustache_block_normalizer)
 
 type
   Compiler* = object of Emitter

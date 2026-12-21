@@ -1,90 +1,96 @@
 import strutils, tables, sequtils
+import arena_context_store
 import ../../../values
+import ../../../lazy_values
 
 # Returns the default value if the input is null, false, or empty
-create_filter:
-  proc default(value: VMValue, args: varargs[VMValue]): VMValue =
-    if args.len > 2:
-      raise newException(ValueError, "default filter takes at most 2 arguments")
+proc default_filter(arena: ptr Arena, value: VMValue, args: varargs[VMValue]): VMValue =
+  if args.len > 2:
+    raise newException(ValueError, "default filter takes at most 2 arguments")
 
-    # Handle argument ordering: keyword arg (allow_false) may come before or after positional
-    # When both args present and first is bool but second is not, the keyword arg came first
-    var defaultValue: VMValue
-    var allowFalse = false
+  # Handle argument ordering: keyword arg (allow_false) may come before or after positional
+  # When both args present and first is bool but second is not, the keyword arg came first
+  var defaultValue: VMValue
+  var allowFalse = false
 
-    if args.len == 0:
-      defaultValue = VMValue(kind: vmString, stringVal: "")
-    elif args.len == 1:
+  if args.len == 0:
+    defaultValue = VMValue(kind: vmString, stringVal: "")
+  elif args.len == 1:
+    defaultValue = args[0]
+  else:
+    # Two args: determine which is allow_false and which is the default value
+    if args[0].kind == vmBool and args[1].kind != vmBool:
+      # Keyword arg first: allow_false: bool, default_value
+      allowFalse = args[0].boolVal
+      defaultValue = args[1]
+    else:
+      # Normal order: default_value, allow_false: bool
       defaultValue = args[0]
-    else:
-      # Two args: determine which is allow_false and which is the default value
-      if args[0].kind == vmBool and args[1].kind != vmBool:
-        # Keyword arg first: allow_false: bool, default_value
-        allowFalse = args[0].boolVal
-        defaultValue = args[1]
-      else:
-        # Normal order: default_value, allow_false: bool
-        defaultValue = args[0]
-        if args[1].kind == vmBool:
-          allowFalse = args[1].boolVal
+      if args[1].kind == vmBool:
+        allowFalse = args[1].boolVal
 
-    # Determine if we should use the default value
-    let shouldUseDefault = case value.kind
-    of vmNull:
-      true
-    of vmBool:
-      if allowFalse:
-        false  # When allow_false is true, false is not replaced
-      else:
-        not value.boolVal  # Normal: false is replaced
-    of vmString:
-      value.stringVal == ""
-    of vmArray:
-      value.arrayVal.len == 0
-    of vmObject:
-      value.objectVal.len == 0
+  # Determine if we should use the default value. For a list or an object
+  # that takes no more than whether there is anything in it.
+  let expanded = arena.expand_node(value)
+  let shouldUseDefault = case expanded.kind
+  of vmNull:
+    true
+  of vmBool:
+    if allowFalse:
+      false  # When allow_false is true, false is not replaced
     else:
-      false
+      not value.boolVal  # Normal: false is replaced
+  of vmString:
+    value.stringVal == ""
+  of vmArray:
+    expanded.arrayVal.len == 0
+  of vmObject:
+    expanded.objectVal.len == 0
+  else:
+    false
 
-    if shouldUseDefault:
-      result = defaultValue
-    else:
-      result = value
+  if shouldUseDefault:
+    result = defaultValue
+  else:
+    result = value
+
+register_lazy_filter("default", default_filter)
 
 # Returns a string representation of the input
-create_filter:
-  proc inspect(value: VMValue, args: varargs[VMValue]): VMValue =
-    var inspected: string
-    case value.kind
-    of vmNull:
-      inspected = "null"
-    of vmBool:
-      inspected = $value.boolVal
-    of vmInt:
-      inspected = $value.intVal
-    of vmFloat:
-      inspected = $value.floatVal
-    of vmString:
-      inspected = "\"" & value.stringVal & "\""
-    of vmArray:
-      var items: seq[string] = @[]
-      for item in value.arrayVal:
-        let itemStr = case item.kind
-        of vmString: "\"" & item.stringVal & "\""
-        of vmNull: "null"
-        of vmBool: $item.boolVal
-        of vmInt: $item.intVal
-        of vmFloat: $item.floatVal
-        else: "[object]"
-        items.add(itemStr)
-      inspected = "[" & items.join(", ") & "]"
-    of vmObject:
-      inspected = "{object}"
-    else:
-      inspected = "{unknown}"
-    
-    result = VMValue(kind: vmString, stringVal: inspected)
+proc inspect_filter(arena: ptr Arena, value: VMValue, args: varargs[VMValue]): VMValue =
+  let value = arena.elements(value)
+  var inspected: string
+  case value.kind
+  of vmNull:
+    inspected = "null"
+  of vmBool:
+    inspected = $value.boolVal
+  of vmInt:
+    inspected = $value.intVal
+  of vmFloat:
+    inspected = $value.floatVal
+  of vmString:
+    inspected = "\"" & value.stringVal & "\""
+  of vmArray:
+    var items: seq[string] = @[]
+    for item in value.arrayVal:
+      let itemStr = case item.kind
+      of vmString: "\"" & item.stringVal & "\""
+      of vmNull: "null"
+      of vmBool: $item.boolVal
+      of vmInt: $item.intVal
+      of vmFloat: $item.floatVal
+      else: "[object]"
+      items.add(itemStr)
+    inspected = "[" & items.join(", ") & "]"
+  of vmObject, vmNode:
+    inspected = "{object}"
+  else:
+    inspected = "{unknown}"
 
+  result = VMValue(kind: vmString, stringVal: inspected)
+
+register_lazy_filter("inspect", inspect_filter)
 
 # Everything outside this set is percent-encoded by url_encode; it is the
 # set Ruby's CGI.escape leaves untouched.
@@ -139,19 +145,20 @@ create_filter:
     result = VMValue(kind: vmString, stringVal: decoded)
 
 # Returns the type of the value as a string
-create_filter:
-  proc type_of(value: VMValue, args: varargs[VMValue]): VMValue =
-    let typeName = case value.kind
-    of vmNull: "null"
-    of vmBool: "boolean"
-    of vmInt: "number"
-    of vmFloat: "number"
-    of vmString: "string"
-    of vmArray: "array"
-    of vmObject: "object"
-    else: "unknown"
-    
-    result = VMValue(kind: vmString, stringVal: typeName)
+proc type_of_filter(arena: ptr Arena, value: VMValue, args: varargs[VMValue]): VMValue =
+  let typeName = case arena.kind_of(value)
+  of vmNull: "null"
+  of vmBool: "boolean"
+  of vmInt: "number"
+  of vmFloat: "number"
+  of vmString: "string"
+  of vmArray: "array"
+  of vmObject: "object"
+  else: "unknown"
+
+  result = VMValue(kind: vmString, stringVal: typeName)
+
+register_lazy_filter("type_of", type_of_filter)
 
 # Converts a value to JSON string
 create_filter:

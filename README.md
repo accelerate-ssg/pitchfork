@@ -27,6 +27,7 @@ src/pitchfork/              engine core (language-agnostic)
   bytecode.nim              instruction set, VMValue, CompileResult
   emitter.nim               generic bytecode emission (Emitter base object)
   values.nim                value ops + filter registry
+  lazy_values.nim           reading arena-backed values a step at a time
   vm.nim, vm_types.nim      the stack VM
   json_bridge.nim           JsonNode <-> VMValue
 src/pitchfork/tines/liquid/ the Liquid frontend
@@ -249,6 +250,28 @@ rebuild only re-renders the templates whose accessed nodes changed.
 `overlays` shadow the root for per-page values like `item`; build them
 with `wrap_arena_node`. This API requires a sibling checkout of
 `arena_context_store` (see `nim.cfg`).
+
+The built-in list filters keep this up: `{{ posts | size }}` depends on
+which posts there are, and `{{ posts | where: "tag", "news" }}` on their
+tags, not on everything in them. Filters that compare or print whole
+elements (`join`, `json`, and `sort`, `sort_natural` or `uniq` without a
+field) read all of them. So does a filter added with `register_filter`,
+which always gets whole values. One added with `register_lazy_filter` gets
+the arena and reads for itself, with the procs in `pitchfork/lazy_values`:
+
+```nim
+register_lazy_filter("titles") do (arena: ptr Arena, value: VMValue,
+                                   args: varargs[VMValue]) -> VMValue:
+  result = VMValue(kind: vmArray)
+  let list = arena.elements(value)
+  if list.kind == vmArray:
+    for item in list.arrayVal:
+      let title = arena.field(item, "title")   # nil when there is none
+      if not title.isNil: result.arrayVal.add(title)
+```
+
+A name can be registered once. Taking one that is in use, such as that of a
+built-in filter, raises a `ValueError`.
 
 ## C library
 
