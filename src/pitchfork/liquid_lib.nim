@@ -261,6 +261,15 @@ when isMainModule:
       check render("{{ items.size }}/{{ items.first }}/{{ items.last }}", arena, root) ==
         "3/10/30"
 
+    test "first and last of an empty arena list are nil":
+      var (arena, root) = arenaFrom(%*{"none": [], "items": [{"name": "a"}]})
+      for filter in ["first", "last"]:
+        checkpoint filter
+        check render("{% assign x = none | " & filter & " %}" &
+                     "{% if x %}truthy{% else %}falsy{% endif %}", arena, root) == "falsy"
+        check render("{% assign x = items | where: 'name', 'zz' | " & filter & " %}" &
+                     "{% if x %}truthy{% else %}falsy{% endif %}", arena, root) == "falsy"
+
     test "indexing with negative and out-of-range indices":
       var (arena, root) = arenaFrom(%*{"items": ["x", "y"]})
       check render("{{ items[0] }}{{ items[-1] }}[{{ items[9] }}]", arena, root) == "xy[]"
@@ -277,6 +286,36 @@ when isMainModule:
       var (arena, root) = arenaFrom(%*{"a": [1, 2], "b": [1, 2], "c": [3]})
       check render("{% if a == b %}same{% endif %}{% if a == c %}!{% endif %}", arena, root) ==
         "same"
+
+    test "comparisons joined by and/or each read their operands":
+      var (arena, root) = arenaFrom(%*{"one": 1, "two": 2, "other": 3})
+      let oneNode = arena.objGet(root, "one")
+      let twoNode = arena.objGet(root, "two")
+      let otherNode = arena.objGet(root, "other")
+      arena.clearTracking()
+      arena.pushConsumer(11)
+      check render("{% if one == 1 and two == 2 %}yes{% else %}no{% endif %}" &
+                   "{% if one == 2 or two > 1 %}yes{% else %}no{% endif %}", arena, root) ==
+        "yesyes"
+      arena.popConsumer()
+      check oneNode in arena.readSet(11)
+      check twoNode in arena.readSet(11)
+      check otherNode notin arena.readSet(11)
+
+    test "an ordering comparison with a missing field is false and reads only that object":
+      var (arena, root) = arenaFrom(%*{"page": {"title": "t"}, "other": {"count": 1}})
+      let page = arena.objGet(root, "page")
+      let titleNode = arena.objGet(page, "title")
+      let otherNode = arena.objGet(root, "other")
+      arena.clearTracking()
+      arena.pushConsumer(12)
+      check render("{% if page.count > 0 %}pos{% else %}notpos{% endif %}" &
+                   "{% if page.count.size <= 1 %}le{% else %}notle{% endif %}", arena, root) ==
+        "notposnotle"
+      arena.popConsumer()
+      check page in arena.iterateSet(12)
+      check titleNode notin arena.readSet(12)
+      check otherNode notin arena.readSet(12)
 
     test "overlays shadow the context root":
       var (arena, root) = arenaFrom(%*{"title": "from context", "posts": [{"title": "from item"}]})
@@ -415,6 +454,22 @@ when isMainModule:
       # Looking collection up on the root would miss, and a miss is an
       # iterate on the root: every page would depend on every key.
       check root notin arena.iterateSet(11)
+
+    test "a date keeps its offset and the page reads only that date":
+      let data = %*{"post": {"date": "2024-01-07T00:30:00+01:00", "title": "T"}}
+      const templ = "{{ post.date | date: '%Y-%m-%d %H:%M %z' }}"
+      var (arena, root) = arenaFrom(data)
+      let post = arena.objGet(root, "post")
+      let dateNode = arena.objGet(post, "date")
+      let titleNode = arena.objGet(post, "title")
+      arena.clearTracking()
+      arena.pushConsumer(11)
+      check render(templ, arena, root) == "2024-01-07 00:30 +0100"
+      arena.popConsumer()
+      check render(templ, data) == "2024-01-07 00:30 +0100"
+      check dateNode in arena.readSet(11)
+      check titleNode notin arena.readSet(11)
+      check arena.iterateSet(11).len == 0
 
     test "a list filter reads the field it needs and no other":
       # test/liquid_arena.nim has the full suite.

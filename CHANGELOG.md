@@ -7,8 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `nil_result_filters`, the names of the filters whose null result stays
+  null. Any other filter's null still becomes the empty string.
+
 ### Fixed
 
+- `and` and `or` no longer bind tighter than comparisons:
+  `{% if a == 1 and b == 2 %}` compiled as `a == (1 and (b == 2))`, so it
+  was false when both held, and `2 > 1 and 3 > 2` raised comparing an int
+  with a bool. Each comparison is a unit, and `and`/`or` join the units
+  right to left with no precedence between them, as in Ruby Liquid:
+  `a or b and c` is `a or (b and c)`. Parentheses still group, and `not`
+  now applies to the comparison it precedes, not the rest of the condition.
+- `first` and `last` give nil when there is nothing to pick: of an empty
+  list, of a `where` with no match, or of a value with no elements. They
+  gave the empty string, which is truthy, so `{% if x %}` took the branch
+  for a match that was not there.
+- `<`, `<=`, `>` and `>=` with nil on either side, as with the `size` of a
+  missing variable, are false instead of raising. A string against a
+  number still raises.
+- `date` keeps a time's own UTC offset, as Ruby Liquid does, instead of
+  converting it to UTC. `{{ "2024-01-07T23:30:00+01:00" | date: "%Y-%m-%d %H:%M" }}`
+  rendered `2024-01-07 22:30` and now renders `2024-01-07 23:30`. A page
+  that formats a date with an offset near midnight renders a different day
+  after upgrading. A time without an offset is taken as written, and a
+  Unix timestamp is in UTC, as before.
+- `%z` gives the offset as `+0100` and `%:z` as `+01:00`. `%Z` gives `UTC`
+  for a time in UTC and nothing for any other offset, as Ruby does on a
+  server in UTC. Both used to give `Z`, whatever the offset.
+- `date_add` keeps the offset it is given, and takes a time without one as
+  UTC. It used to convert both to the zone of the machine building the
+  site. It reads the same date forms as `date`.
 - A Liquid `include`'s parameters reach the includes nested in it, as in Ruby
   Liquid. With `{% include 'outer', collection: posts %}`, an
   `{% include 'inner' %}` inside `outer` saw `collection` as nil. An inner

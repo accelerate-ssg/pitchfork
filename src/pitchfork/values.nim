@@ -1,4 +1,4 @@
-import tables, std/macros, sequtils, strutils, math
+import tables, sets, std/macros, sequtils, strutils, math
 import arena_context_store
 import bytecode
 import lazy_values
@@ -16,6 +16,9 @@ type
 
 var filters* = initTable[string, Filter]()
 var lazy_filters* = initTable[string, LazyFilter]()
+var nil_result_filters* = initHashSet[string]()
+  ## The filters whose null result stays null. Any other filter's null
+  ## becomes the empty string, which, unlike null, is truthy.
 
 proc register_filter*(name: string, handler: Filter) =
   ## Register a custom filter function. It is always handed whole values.

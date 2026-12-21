@@ -176,6 +176,28 @@ suite "VM Conditionals":
     check render_template(source, {"age": vmInt(18)}.toTable) == "Minor"
     check render_template(source, {"age": vmInt(16)}.toTable) == "Minor"
 
+  test "Ordering comparisons with nil are false":
+    let data = {"count": vmInt(3), "page": make_object(("title", vmString("t")))}.toTable
+    for op in ["<", "<=", ">", ">="]:
+      for (left, right) in [("missing", "1"), ("1", "missing"), ("nil", "count"),
+                            ("missing", "nil"), ("page.count", "0")]:
+        let source = "{% if " & left & " " & op & " " & right & " %}yes{% else %}no{% endif %}"
+        checkpoint source
+        check render_template(source, data) == "no"
+    check render_template("{% unless page.count > 0 %}none{% endunless %}", data) == "none"
+
+  test "Size of a missing variable renders empty and compares false":
+    let data = initTable[string, VMValue]()
+    check render_template("[{{ missing.size }}]" &
+      "{% if missing.size > 0 %}pos{% else %}notpos{% endif %}", data) == "[]notpos"
+
+  test "Ordering comparisons of a string with a number still raise":
+    let data = {"text": vmString("abc"), "count": vmInt(3)}.toTable
+    expect ValueError:
+      discard render_template("{% if text > 1 %}yes{% endif %}", data)
+    expect ValueError:
+      discard render_template("{% if count < 'abc' %}yes{% endif %}", data)
+
   test "If-else nested in a false if renders nothing":
     let data = {"x": vmString("a")}.toTable
     check render_template("{% if false %}<{% if x == 'a' %}A{% else %}B{% endif %}>{% endif %}", data) == ""
@@ -420,11 +442,88 @@ suite "VM Filters":
     let output = render_template(source, data)
     check output == "c"
 
+  test "First and last of an empty list are nil":
+    let data = {"items": to_vm_value(empty_array)}.toTable
+    for filter in ["first", "last"]:
+      checkpoint filter
+      let source = "{% assign x = items | " & filter & " %}" &
+        "{% if x %}truthy{% else %}falsy{% endif %}{% if x == nil %} nil{% endif %}[{{ x }}]"
+      check render_template(source, data) == "falsy nil[]"
+
+  test "First and last of a where with no match are nil":
+    let data = {"items": vmArray(@[make_object(("name", vmString("a"))),
+                                   make_object(("name", vmString("b")))])}.toTable
+    for filter in ["first", "last"]:
+      checkpoint filter
+      check render_template("{% assign x = items | where: 'name', 'zz' | " & filter &
+        " %}{% if x %}truthy{% else %}falsy{% endif %}", data) == "falsy"
+      check render_template("{% assign x = items | where: 'name', 'b' | " & filter &
+        " %}{{ x.name }}", data) == "b"
+
+  test "First and last of a value with no elements are nil":
+    let data = {"text": vmString("abc"), "number": vmInt(5)}.toTable
+    for source in ["{% assign x = text | first %}", "{% assign x = number | last %}",
+                   "{% assign x = missing | first %}"]:
+      checkpoint source
+      check render_template(source & "{% if x %}truthy{% else %}falsy{% endif %}", data) == "falsy"
+
+  test "A filter applied to nil first still gives a string":
+    let data = {"items": to_vm_value(empty_array)}.toTable
+    check render_template("{% assign x = items | first | upcase %}" &
+      "{% if x %}truthy{% else %}falsy{% endif %}", data) == "truthy"
+    check render_template("{{ items | first | default: 'none' }}", data) == "none"
+
   test "Chained filters":
     let source = "{{ name | downcase | size }}"
     let data = {"name": vmString("HELLO")}.toTable
     let output = render_template(source, data)
     check output == "5"
+
+suite "Date filter":
+  proc date(value: VMValue, format: string): string =
+    render_template("{{ d | date: '" & format & "' }}", {"d": value}.toTable)
+
+  test "A time with an offset stays in that offset":
+    check date(vmString("2024-01-07T23:30:00+01:00"), "%Y-%m-%d %H:%M") == "2024-01-07 23:30"
+    check date(vmString("2024-01-07T23:30:00-05:00"), "%Y-%m-%d %H:%M") == "2024-01-07 23:30"
+    check date(vmString("2024-01-07T23:30:00Z"), "%Y-%m-%d %H:%M") == "2024-01-07 23:30"
+
+  test "The day does not move when UTC is on another day":
+    check date(vmString("2024-01-07T00:30:00+01:00"), "%Y/%m/%d %a %j") == "2024/01/07 Sun 007"
+    check date(vmString("2024-01-07T23:30:00-05:00"), "%Y/%m/%d %a %j") == "2024/01/07 Sun 007"
+    check date(vmString("2024-12-31T19:00:00-05:00"), "%Y") == "2024"
+
+  test "The offset is shown as written":
+    check date(vmString("2024-01-07T23:30:00+01:00"), "%z %:z [%Z]") == "+0100 +01:00 []"
+    check date(vmString("2024-01-07T23:30:00-05:00"), "%z %:z [%Z]") == "-0500 -05:00 []"
+    check date(vmString("2024-01-07T23:30:00+05:30"), "%z %:z [%Z]") == "+0530 +05:30 []"
+    check date(vmString("2024-01-07T23:30:00Z"), "%z %:z [%Z]") == "+0000 +00:00 [UTC]"
+    check date(vmString("2024-01-07T23:30:00+00:00"), "%z %:z [%Z]") == "+0000 +00:00 [UTC]"
+
+  test "The offset does not change the instant":
+    check date(vmString("2024-01-07T23:30:00+01:00"), "%s") == "1704666600"
+    check date(vmString("2024-01-07T23:30:00-05:00"), "%s") == "1704688200"
+    check date(vmString("2024-01-07T23:30:00Z"), "%s") == "1704670200"
+
+  test "A time without an offset is taken as written":
+    check date(vmString("2024-01-07"), "%Y-%m-%d %H:%M %z %Z") == "2024-01-07 00:00 +0000 UTC"
+    check date(vmString("2024-01-07 23:30:00"), "%Y-%m-%d %H:%M %z") == "2024-01-07 23:30 +0000"
+    check date(vmString("March 14, 2016"), "%b %d, %y %H:%M") == "Mar 14, 16 00:00"
+
+  test "A timestamp is in UTC":
+    check date(vmInt(1704670200), "%Y-%m-%d %H:%M %z %Z") == "2024-01-07 23:30 +0000 UTC"
+    check date(vmString("1704670200"), "%Y-%m-%d %H:%M %z %Z") == "2024-01-07 23:30 +0000 UTC"
+
+  test "A colon not followed by z passes through":
+    check date(vmString("2024-01-07"), "%:|%:x") == "%:|%:x"
+
+  test "date_add keeps the offset it was given":
+    proc add(value, args: string): string =
+      render_template("{{ '" & value & "' | date_add: " & args & " }}", initTable[string, VMValue]())
+    check add("2024-01-07T23:30:00+01:00", "1, 'hours'") == "2024-01-08T00:30:00+01:00"
+    check add("2024-01-07T23:30:00-05:00", "1, 'days'") == "2024-01-08T23:30:00-05:00"
+    check add("2024-01-07T23:30:00Z", "1, 'hours'") == "2024-01-08T00:30:00Z"
+    check add("2024-01-07", "1, 'days'") == "2024-01-08T00:00:00Z"
 
 suite "VM Complex Templates":
   test "Blog post template":
@@ -675,6 +774,43 @@ suite "Logical Operators":
     let data = {"a": VMValue(kind: vmBool, boolVal: true), "b": VMValue(kind: vmBool, boolVal: false)}.toTable
     let output = render_template(source, data)
     check output == "no"
+
+  test "Comparisons bind tighter than and/or":
+    let none = initTable[string, VMValue]()
+    check render_template("{% if 1 == 1 and 2 == 2 %}yes{% else %}no{% endif %}", none) == "yes"
+    check render_template("{% if 1 == 2 or 2 == 2 %}yes{% else %}no{% endif %}", none) == "yes"
+    check render_template("{% if 1 == 1 and 2 == 3 %}yes{% else %}no{% endif %}", none) == "no"
+    check render_template("{% if 2 > 1 and 3 > 2 %}yes{% else %}no{% endif %}", none) == "yes"
+    check render_template("{% if 'abc' contains 'b' and 1 < 2 %}yes{% else %}no{% endif %}", none) == "yes"
+    let data = {"one": vmInt(1), "two": vmInt(2)}.toTable
+    check render_template("{% if one == 1 and two == 2 %}yes{% else %}no{% endif %}", data) == "yes"
+    check render_template("{% if one != 1 or two != 2 %}yes{% else %}no{% endif %}", data) == "no"
+
+  test "Comparisons joined by and/or in elsif and unless":
+    let none = initTable[string, VMValue]()
+    check render_template("{% if 1 == 2 %}a{% elsif 1 == 1 and 2 == 2 %}b{% endif %}", none) == "b"
+    check render_template("{% unless 1 == 1 and 2 == 2 %}a{% else %}b{% endunless %}", none) == "b"
+
+  test "And/or group right to left with no precedence between them":
+    for (a, b, c) in [(true, true, true), (true, true, false), (true, false, true),
+                      (true, false, false), (false, true, true), (false, true, false),
+                      (false, false, true), (false, false, false)]:
+      let data = {"a": vmBool(a), "b": vmBool(b), "c": vmBool(c)}.toTable
+      checkpoint $a & " " & $b & " " & $c
+      check render_template("{% if a or b and c %}T{% else %}F{% endif %}", data) ==
+        (if a or (b and c): "T" else: "F")
+      check render_template("{% if a and b or c %}T{% else %}F{% endif %}", data) ==
+        (if a and (b or c): "T" else: "F")
+
+  test "Parentheses group a condition":
+    let none = initTable[string, VMValue]()
+    check render_template("{% if (false or true) and false %}yes{% else %}no{% endif %}", none) == "no"
+    check render_template("{% if (1 == 2 or 2 == 2) and 3 == 3 %}yes{% else %}no{% endif %}", none) == "yes"
+
+  test "Not applies to the comparison it precedes":
+    let none = initTable[string, VMValue]()
+    check render_template("{% if not false and false %}yes{% else %}no{% endif %}", none) == "no"
+    check render_template("{% if not 1 == 2 and 2 == 2 %}yes{% else %}no{% endif %}", none) == "yes"
 
 suite "For Loop Limit/Offset":
   test "For with limit":
@@ -976,6 +1112,23 @@ suite "Access Tracking":
     check "a" in accessed
     check "b" in accessed
 
+  test "Comparisons joined by and track every operand":
+    let data = {"a": vmInt(1), "b": vmInt(2), "c": vmInt(3)}.toTable
+    let (output, accessed) = render_tracked_template(
+      "{% if a == 1 and b == 2 %}yes{% endif %}", data)
+    check output == "yes"
+    check "a" in accessed
+    check "b" in accessed
+    check "c" notin accessed
+
+  test "An ordering comparison with nil tracks the path it read":
+    let data = {"page": make_object(("title", vmString("t")))}.toTable
+    let (output, accessed) = render_tracked_template(
+      "{% if page.count > 0 %}yes{% else %}no{% endif %}", data)
+    check output == "no"
+    check "page.count" in accessed
+    check "page.title" notin accessed
+
   test "Assign from context then use":
     let data = {"original": vmString("value")}.toTable
     let (output, accessed) = render_tracked_template(
@@ -1007,3 +1160,13 @@ suite "Access Tracking":
     check "posts" in accessed
     for path in accessed:
       check not path.startsWith("collection")
+
+  test "Date filter tracks the date it formats":
+    var post = initOrderedTable[string, VMValue]()
+    post["date"] = vmString("2024-01-07T00:30:00+01:00")
+    post["title"] = vmString("unused")
+    let (output, accessed) = render_tracked_template("{{ post.date | date: '%Y-%m-%d' }}",
+      {"post": vmObject(post)}.toTable)
+    check output == "2024-01-07"
+    check "post.date" in accessed
+    check "post.title" notin accessed

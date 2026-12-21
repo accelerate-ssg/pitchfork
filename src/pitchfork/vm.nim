@@ -170,6 +170,10 @@ proc liquid_compare(a, b: VMValue): int =
   raise newException(ValueError,
     "comparison of incompatible types: " & $a.kind & " <=> " & $b.kind)
 
+proc can_order(a, b: VMValue): bool {.inline.} =
+  ## <, <=, > and >= are false, not an error, with nil on either side.
+  a.kind != vmNull and b.kind != vmNull
+
 proc escape_html_str(s: string): string =
   result = newStringOfCap(s.len + 10)
   for c in s:
@@ -1041,25 +1045,25 @@ proc execute*(vm: var VM): string =
       let b = vm.pop()
       let a = vm.pop()
       vm.pop2_record_push0()
-      vm.push(VMValue(kind: vmBool, boolVal: liquid_compare(a, b) < 0))
+      vm.push(VMValue(kind: vmBool, boolVal: can_order(a, b) and liquid_compare(a, b) < 0))
 
     of opLessEqual:
       let b = vm.pop()
       let a = vm.pop()
       vm.pop2_record_push0()
-      vm.push(VMValue(kind: vmBool, boolVal: liquid_compare(a, b) <= 0))
+      vm.push(VMValue(kind: vmBool, boolVal: can_order(a, b) and liquid_compare(a, b) <= 0))
 
     of opGreater:
       let b = vm.pop()
       let a = vm.pop()
       vm.pop2_record_push0()
-      vm.push(VMValue(kind: vmBool, boolVal: liquid_compare(a, b) > 0))
+      vm.push(VMValue(kind: vmBool, boolVal: can_order(a, b) and liquid_compare(a, b) > 0))
 
     of opGreaterEqual:
       let b = vm.pop()
       let a = vm.pop()
       vm.pop2_record_push0()
-      vm.push(VMValue(kind: vmBool, boolVal: liquid_compare(a, b) >= 0))
+      vm.push(VMValue(kind: vmBool, boolVal: can_order(a, b) and liquid_compare(a, b) >= 0))
     
     of opContains:
       let needle = vm.materialize(vm.pop())  # What we are looking for
