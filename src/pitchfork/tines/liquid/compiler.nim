@@ -156,7 +156,23 @@ proc compile_expression(c: var Compiler, tokens: openArray[Token],
   if start >= stop:
     c.emit(Instruction(op: opPushNull))
     return
-  
+
+  # Each comparison is a unit, and `and`/`or` join the units right to left
+  # with no precedence between them: `a or b and c` is `a or (b and c)`,
+  # and `a and b or c` is `a and (b or c)`.
+  var depth = 0
+  for i in start..<stop:
+    case tokens[i].kind
+    of tkLeftParen, tkLeftBracket: inc depth
+    of tkRightParen, tkRightBracket: dec depth
+    of tkAnd, tkOr:
+      if depth == 0:
+        c.compile_expression(tokens, start, i)
+        c.compile_expression(tokens, i + 1, stop)
+        c.emit(Instruction(op: if tokens[i].kind == tkAnd: opAnd else: opOr))
+        return
+    else: discard
+
   var pos = start
   
   # First, compile the primary expression (left side)
@@ -395,18 +411,6 @@ proc compile_expression(c: var Compiler, tokens: openArray[Token],
       of tkDiv: c.emit(Instruction(op: opDivide))
       of tkMod: c.emit(Instruction(op: opModulo))
       else: discard
-      return
-      
-    of tkAnd:
-      inc pos
-      c.compile_expression(tokens, pos, stop)
-      c.emit(Instruction(op: opAnd))
-      return
-      
-    of tkOr:
-      inc pos
-      c.compile_expression(tokens, pos, stop)
-      c.emit(Instruction(op: opOr))
       return
       
     of tkContains:
@@ -1570,6 +1574,22 @@ when isMainModule:
       check result.hasInstruction(opGreater)
       check result.hasInstruction(opJumpIfFalse)
       check "age" in result.variables.required
+
+    test "Both comparisons are compiled before the and joining them":
+      let result = compileTemplate("{% if a == 1 and b > 2 %}yes{% endif %}")
+      let andAt = result.bytecode.findInstructionPositions(opAnd)
+      check andAt.len == 1
+      check result.bytecode.findInstructionPositions(opEqual)[0] < andAt[0]
+      check result.bytecode.findInstructionPositions(opGreater)[0] < andAt[0]
+
+    test "And/or nest to the right":
+      # a or b and c is a or (b and c): the and comes first, the or last
+      let result = compileTemplate("{% if a or b and c %}yes{% endif %}")
+      let andAt = result.bytecode.findInstructionPositions(opAnd)
+      let orAt = result.bytecode.findInstructionPositions(opOr)
+      check andAt.len == 1
+      check orAt.len == 1
+      check andAt[0] < orAt[0]
 
   suite "Loops":
     test "Simple for loop":
