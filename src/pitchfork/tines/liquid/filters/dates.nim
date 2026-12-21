@@ -1,4 +1,4 @@
-import times, strutils
+import times, strutils, tables
 import ../../../values
 
 const
@@ -16,9 +16,21 @@ proc offset_text(seconds_east: int, colon: bool): string =
     result.add ':'
   result.add intToStr(abs(seconds_east) div 60 mod 60, 2)
 
+proc new_fixed_offset(seconds_east: int): Timezone
+
+var zones {.threadvar.}: Table[int, Timezone]
+
 proc fixed_offset(seconds_east: int): Timezone =
+  ## One zone per offset, made the first time it is asked for: a site has a
+  ## few offsets and many dates.
   if seconds_east == 0:
     return utc()
+  zones.withValue(seconds_east, zone):
+    return zone[]
+  result = new_fixed_offset(seconds_east)
+  zones[seconds_east] = result
+
+proc new_fixed_offset(seconds_east: int): Timezone =
   let west = -seconds_east
   proc zoned(time: Time): ZonedTime =
     ZonedTime(time: time, utcOffset: west, isDst: false)
@@ -26,9 +38,25 @@ proc fixed_offset(seconds_east: int): Timezone =
     ZonedTime(time: wall_clock + initDuration(seconds = west), utcOffset: west, isDst: false)
   newTimezone(offset_text(seconds_east, colon = true), zoned, zoned_from_wall_clock)
 
-proc parse_date(input: string, dt: var DateTime): bool =
-  ## A time with an offset keeps it, as Ruby's `Time.parse` does. One without
-  ## is taken as written, where Ruby would take the server's zone.
+proc try_parse(input: string, fmt: TimeFormat, dt: var DateTime): bool =
+  try:
+    dt = parse(input, fmt, utc())
+    true
+  except CatchableError:
+    false
+
+proc likely_format(input: string): int =
+  ## The one entry of without_offset that a string of this shape can match,
+  ## -1 for the form with an offset, or -2 when the shape says nothing. A
+  ## format that does not match raises, and raising is most of what a
+  ## failed parse costs, so the format is picked before parsing.
+  let iso = input.len >= 10 and input[4] == '-' and input[7] == '-'
+  if iso and input.len == 10: return 1
+  if iso and input.len == 19 and input[10] == ' ': return 0
+  if iso and input.len > 19 and input[10] == 'T': return -1
+  -2
+
+proc parse_with_offset(input: string, dt: var DateTime): bool =
   try:
     dt = parse(input, with_offset, utc())
     # `parse` converts a parsed offset into the zone it is given, so the
@@ -37,15 +65,23 @@ proc parse_date(input: string, dt: var DateTime): bool =
       let offset = input[^6..^1]
       let seconds = parseInt(offset[1..2]) * 3600 + parseInt(offset[4..5]) * 60
       dt = dt.toTime.inZone(fixed_offset(if offset[0] == '-': -seconds else: seconds))
-    return true
+    true
   except CatchableError:
-    discard
+    false
+
+proc parse_date(input: string, dt: var DateTime): bool =
+  ## A time with an offset keeps it, as Ruby's `Time.parse` does. One without
+  ## is taken as written, where Ruby would take the server's zone.
+  let shape = likely_format(input)
+  if shape == -1:
+    if parse_with_offset(input, dt): return true
+  elif shape >= 0:
+    if try_parse(input, without_offset[shape], dt): return true
+  # No shape, or one that misled: every form, in the order they always had.
+  if parse_with_offset(input, dt): return true
   for fmt in without_offset:
-    try:
-      dt = parse(input, fmt, utc())
-      return true
-    except CatchableError:
-      discard
+    if try_parse(input, fmt, dt): return true
+  false
 
 proc liquid_date_format(dt: DateTime, format: string): string =
   ## Format a DateTime with Liquid/strftime format directives.
@@ -163,7 +199,10 @@ create_filter:
       let input = value.stringVal
       # Try parsing as Unix timestamp (non-negative only)
       var parsedAsTimestamp = false
-      if input.len > 0 and input[0] in {'0'..'9'}:
+      # Only a string of digits can be one: trying "2024-01-07" raised.
+      # Underscores are what parseBiggestInt also takes.
+      if input.len > 0 and input[0] in {'0'..'9'} and
+         input.allCharsInSet({'0'..'9', '_'}):
         try:
           let timestamp = parseBiggestInt(input)
           dt = fromUnix(timestamp).utc

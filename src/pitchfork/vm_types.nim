@@ -99,6 +99,11 @@ type
 
     # Keyword arguments (for include tag) - read-only overlay on locals
     keyword_args*: Table[string, VMValue]
+    ## The VM whose include rendered this one, when parameters are in
+    ## scope there: its keyword_args are looked up after this one's. Nil
+    ## for an isolated render and wherever no parameter is in scope. Valid
+    ## while this VM runs, since the including VM waits for it.
+    outer*: ptr VM
 
     # Blank check state (for whitespace-only block suppression)
     blank_check_stack*: seq[int]  # Stack of output positions to check

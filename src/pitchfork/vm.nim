@@ -268,11 +268,24 @@ proc loop_binds(vm: VM, name: string): bool =
   for iter in vm.tablerow_iters:
     if iter.var_name == name: return true
 
-proc keyword_arg_binds(vm: VM, name: string): bool =
-  ## A loop begun inside the include is a scope nested in the include's
-  ## own, so its variable shadows a parameter of the same name.
-  vm.keyword_args.len > 0 and name in vm.keyword_args and
-    not vm.loop_binds(name)
+proc find_keyword_arg(vm: ptr VM, name: string): ptr VMValue =
+  ## The parameter `name` is bound to in this VM or an include around it,
+  ## or nil. A loop running at a level shadows the parameters of that level
+  ## and those around it, as a for scope sits inside the include's.
+  var level = vm
+  while level != nil:
+    level.keyword_args.withValue(name, found):
+      var inner = vm
+      while true:
+        if inner[].loop_binds(name): return nil
+        if inner == level: break
+        inner = inner.outer
+      return found
+    level = level.outer
+
+proc keyword_arg_binds(vm: var VM, name: string): bool =
+  (vm.keyword_args.len > 0 or vm.outer != nil) and
+    find_keyword_arg(addr vm, name) != nil
 
 proc resolve_var*(vm: var VM, name: string): VMValue =
   ## Resolve a variable name through the scope chain:
@@ -287,9 +300,9 @@ proc resolve_var*(vm: var VM, name: string): VMValue =
   ## locals["forloop"] on every iteration, so it won there too. Gated on
   ## builds_forloop so a tine whose loops never expose forloop (Mustache)
   ## keeps resolving a data key literally named "forloop" normally.
-  vm.keyword_args.withValue(name, found):
-    if not vm.loop_binds(name):
-      return found[]
+  if vm.keyword_args.len > 0 or vm.outer != nil:
+    let found = find_keyword_arg(addr vm, name)
+    if found != nil: return found[]
   if vm.iterators.len > 0 and vm.iterators[^1].builds_forloop and
      name == "forloop":
     return vm.current_forloop()
@@ -420,11 +433,11 @@ proc create_sub_vm*(vm: var VM, bytecode: seq[Instruction],
     result.counters = vm.counters
     result.ctx_stack = vm.ctx_stack
     # An include's parameters stay in scope for everything it renders,
-    # nested includes too, unless a loop running here binds the same name.
-    if vm.keyword_args.len > 0:
-      result.keyword_args = vm.keyword_args
-      for iter in vm.iterators: result.keyword_args.del(iter.var_name)
-      for iter in vm.tablerow_iters: result.keyword_args.del(iter.var_name)
+    # nested includes too. They are looked up through this VM rather than
+    # copied into every sub-VM, which a loop over an include would pay for
+    # on each item.
+    if vm.keyword_args.len > 0 or vm.outer != nil:
+      result.outer = addr vm
   result.partial_cache = vm.partial_cache
   result.partial_compiler = vm.partial_compiler
   result.used_partials = vm.used_partials

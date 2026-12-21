@@ -12,6 +12,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `nil_result_filters`, the names of the filters whose null result stays
   null. Any other filter's null still becomes the empty string.
 
+### Changed
+
+- The `date` and `date_add` filters pick the date form from the string's
+  shape before parsing, instead of trying each form until one stops failing,
+  and no longer try a date as a Unix timestamp unless it is all digits. A
+  plain `2024-01-07` is about 20% faster to format. A time with an offset
+  reuses the zone made for that offset. The output is the same.
+- An include's parameters are looked up through the includes around a
+  partial instead of being copied into every nested include, which a loop
+  over an include paid for on each item. Nested includes with parameters are
+  6 to 10% faster. The output is the same.
+
 ### Fixed
 
 - `and` and `or` no longer bind tighter than comparisons:

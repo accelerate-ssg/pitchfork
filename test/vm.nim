@@ -488,6 +488,22 @@ suite "Date filter":
     check date(vmString("2024-01-07T23:30:00-05:00"), "%Y-%m-%d %H:%M") == "2024-01-07 23:30"
     check date(vmString("2024-01-07T23:30:00Z"), "%Y-%m-%d %H:%M") == "2024-01-07 23:30"
 
+  test "Every date form reads the same, whatever its shape says":
+    # The format is picked from the string's shape; one that misleads
+    # falls back to trying every form.
+    check date(vmString("2024-01-07"), "%Y-%m-%d %H:%M") == "2024-01-07 00:00"
+    check date(vmString("2024-01-07 10:11:12"), "%H:%M:%S") == "10:11:12"
+    check date(vmString("2024-01-07T10:11:12"), "%H") == "2024-01-07T10:11:12"
+    check date(vmString("2024-01-07x"), "%Y") == "2024-01-07x"
+    check date(vmString("March 14, 2016"), "%Y-%m-%d") == "2016-03-14"
+    check date(vmString("14 March 2016"), "%Y-%m-%d") == "2016-03-14"
+    check date(vmString("1704670200"), "%Y-%m-%d") == "2024-01-07"
+    check date(vmString("1_704_670_200"), "%Y-%m-%d") == "2024-01-07"
+    check date(vmString("20240107"), "%Y") == "1970"
+    # The same offset twice, from the zone made the first time.
+    for i in 0..1:
+      check date(vmString("2024-01-07T23:30:00+05:30"), "%H:%M %:z") == "23:30 +05:30"
+
   test "The day does not move when UTC is on another day":
     check date(vmString("2024-01-07T00:30:00+01:00"), "%Y/%m/%d %a %j") == "2024/01/07 Sun 007"
     check date(vmString("2024-01-07T23:30:00-05:00"), "%Y/%m/%d %a %j") == "2024/01/07 Sun 007"
@@ -947,6 +963,22 @@ suite "Include Scope":
       "outer 2; middle 2; inner 2"
     check render_template("{% include 'outer' p: posts %}", data, partials) ==
       "outer 2; middle 2; inner 2"
+
+  test "A loop in a partial between two includes hides the outer parameter":
+    # The parameters are looked up through the includes around a partial,
+    # and at each level a loop binding the name is a scope inside it.
+    let partials = {
+      "middle": "{% for p in nums %}{% include 'inner' %}{% endfor %}",
+      "inner": "<{{ p }}>",
+      "three": "{% include 'two', p: 'two' %}{{ p }}",
+      "two": "{% include 'one' %}{{ p }}",
+      "one": "{{ p }}",
+    }.toTable
+    let data = {"nums": to_vm_value(@[7, 8]), "p": vmString("page")}.toTable
+    check render_template("{% include 'middle', p: 'kw' %}", data, partials) ==
+      "<7><8>"
+    check render_template("{% include 'three', p: 'three' %}{{ p }}", data,
+                          partials) == "twotwothreepage"
 
   test "An include's parameters are gone after it":
     let partials = {
