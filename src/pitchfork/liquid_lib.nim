@@ -435,6 +435,26 @@ when isMainModule:
       check otherNode notin reads
       check arena.iterateSet(7).len == 0
 
+    test "a nested include reads a parameter through its node":
+      var (arena, root) = arenaFrom(%*{"posts": [{"title": "one"}, {"title": "two"}]})
+      let posts = arena.objGet(root, "posts")
+      let firstTitle = arena.objGet(arena.arrGet(posts, 0), "title")
+      let secondTitle = arena.objGet(arena.arrGet(posts, 1), "title")
+      let partials = {
+        "outer": "{% include 'inner' %}",
+        "inner": "{{ collection.first.title }}",
+      }.toTable
+      arena.clearTracking()
+      arena.pushConsumer(11)
+      check render("{% include 'outer', collection: posts %}", arena, root,
+                   initTable[string, VMValue](), partials) == "one"
+      arena.popConsumer()
+      check firstTitle in arena.readSet(11)
+      check secondTitle notin arena.readSet(11)
+      # Looking collection up on the root would miss, and a miss is an
+      # iterate on the root: every page would depend on every key.
+      check root notin arena.iterateSet(11)
+
     test "a date keeps its offset and the page reads only that date":
       let data = %*{"post": {"date": "2024-01-07T00:30:00+01:00", "title": "T"}}
       const templ = "{{ post.date | date: '%Y-%m-%d %H:%M %z' }}"

@@ -931,6 +931,81 @@ suite "Forloop Helper":
     check render_template(source, data, partials) ==
       "<tr class=\"row1\">\n<td class=\"col1\">1</td><td class=\"col2\">2</td></tr>\n"
 
+suite "Include Scope":
+  # Ruby Liquid pushes an include's parameters as a scope of their own:
+  # everything the include renders sees them, the page after it does not.
+  let posts = to_vm_value(@["a", "b"])
+
+  test "A nested include sees its parent include's parameters, two levels deep":
+    let partials = {
+      "outer": "outer {{ p.size }}; {% include 'middle' %}",
+      "middle": "middle {{ p.size }}; {% include 'inner' %}",
+      "inner": "inner {{ p.size }}",
+    }.toTable
+    let data = {"posts": posts}.toTable
+    check render_template("{% include 'outer', p: posts %}", data, partials) ==
+      "outer 2; middle 2; inner 2"
+    check render_template("{% include 'outer' p: posts %}", data, partials) ==
+      "outer 2; middle 2; inner 2"
+
+  test "An include's parameters are gone after it":
+    let partials = {
+      "outer": "{{ p }}{% include 'inner' %}",
+      "inner": "({{ p }})",
+    }.toTable
+    check render_template("{% include 'outer', p: 'x' %}[{{ p }}]",
+                          initTable[string, VMValue](), partials) == "x(x)[]"
+
+  test "An inner include's own parameter shadows the outer one for that include only":
+    let partials = {
+      "outer": "{{ v }}{% include 'leaf', v: 'inner' %}{{ v }}{% include 'leaf' %}",
+      "leaf": "({{ v }})",
+    }.toTable
+    check render_template("{% include 'outer', v: 'outer' %}",
+                          initTable[string, VMValue](), partials) ==
+      "outer(inner)outer(outer)"
+
+  test "A with, as or for value reaches nested includes and is gone after":
+    let partials = {
+      "card": "[{{ card }}{% include 'leaf' %}]",
+      "alias": "[{{ a }}{% include 'leaf' %}]",
+      "leaf": "({{ card }}{{ a }})",
+    }.toTable
+    let data = {"posts": posts, "one": vmString("1")}.toTable
+    check render_template("{% include 'card' with one %}<{{ card }}>",
+                          data, partials) == "[1(1)]<>"
+    check render_template("{% include 'alias' with one as a %}<{{ a }}>",
+                          data, partials) == "[1(1)]<>"
+    check render_template("{% include 'card' for posts %}<{{ card }}>",
+                          data, partials) == "[a(a)][b(b)]<>"
+
+  test "A loop variable in the include shadows a parameter of the same name":
+    let partials = {
+      "looper": "{% for item in nums %}{{ item }}{% include 'show' %}{% endfor %}-{{ item }}",
+      "show": "({{ item }})",
+    }.toTable
+    let data = {"nums": to_vm_value(@[7, 8])}.toTable
+    check render_template("{% include 'looper', item: 'kw' %}", data, partials) ==
+      "7(7)8(8)-kw"
+
+  test "Render stays isolated from include parameters":
+    let partials = {
+      "outer": "{{ v }}{% render 'leaf' %}{% render 'leaf', v: 'passed' %}",
+      "leaf": "({{ v }})",
+    }.toTable
+    check render_template("{% include 'outer', v: 'outer' %}",
+                          initTable[string, VMValue](), partials) ==
+      "outer()(passed)"
+
+  test "A nested render sees only what it is passed":
+    let partials = {
+      "outer": "{{ v }}{% render 'leaf' %}{% render 'leaf', v: 'inner' %}{% include 'leaf' %}",
+      "leaf": "({{ v }})",
+    }.toTable
+    check render_template("{% render 'outer', v: 'outer' %}",
+                          initTable[string, VMValue](), partials) ==
+      "outer()(inner)(outer)"
+
 # Helper for tracked rendering
 proc render_tracked_template(source: string, data: Table[string, VMValue],
                               partials: Table[string, string] = initTable[string, string]()):
@@ -1067,6 +1142,24 @@ suite "Access Tracking":
     let (output, accessed) = render_tracked_template("{{ items.size }}", {"items": items}.toTable)
     check output == "2"
     check "items.size" in accessed
+
+  test "A nested include's read of a parameter records the argument":
+    # collection is also a context variable: the parameter shadows it, so
+    # reading collection inside must not record a dependency on it.
+    let data = {
+      "posts": to_vm_value(@["a", "b"]),
+      "collection": to_vm_value(@["x", "y", "z"]),
+    }.toTable
+    let partials = {
+      "outer": "{{ collection.size }}{% include 'inner' %}",
+      "inner": "{{ collection.size }}",
+    }.toTable
+    let (output, accessed) = render_tracked_template(
+      "{% include 'outer', collection: posts %}", data, partials)
+    check output == "22"
+    check "posts" in accessed
+    for path in accessed:
+      check not path.startsWith("collection")
 
   test "Date filter tracks the date it formats":
     var post = initOrderedTable[string, VMValue]()
