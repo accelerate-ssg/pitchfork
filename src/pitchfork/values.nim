@@ -379,8 +379,14 @@ when isMainModule:
 
     test "the exponent forms keep Ruby's spelling":
       check float_to_string(1e20) == "1.0e+20"
-      check float_to_string(1e-5) == "1.0e-05"
-      check float_to_string(1e16) == "1.0e+16"
+      # Nim 2.2 and later spell these two in plain notation, as Nim's own `$`
+      # does from then on. Either reads back as the same double.
+      when (NimMajor, NimMinor) >= (2, 2):
+        check float_to_string(1e-5) == "0.00001"
+        check float_to_string(1e16) == "10000000000000000.0"
+      else:
+        check float_to_string(1e-5) == "1.0e-05"
+        check float_to_string(1e16) == "1.0e+16"
 
     test "NaN and the infinities fall through intact":
       check float_to_string(NaN) == "nan"
