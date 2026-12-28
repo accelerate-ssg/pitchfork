@@ -39,7 +39,7 @@ proc hb_section_normalizer(value: VMValue, args: varargs[VMValue]): VMValue =
   ## renders once with the value as context.
   var items: seq[VMValue] = @[]
   case value.kind
-  of vmNull, vmEmpty: discard
+  of vmNull, vmEmpty, vmBlank: discard
   of vmBool:
     if value.boolVal: items.add(value)
   of vmString:
@@ -54,7 +54,7 @@ proc hb_if_normalizer(value: VMValue, args: varargs[VMValue]): VMValue =
   ## #if truthiness: JS-falsy (false/null/""/0/0.0) or an empty list is falsy.
   var items: seq[VMValue] = @[]
   case value.kind
-  of vmNull, vmEmpty: discard
+  of vmNull, vmEmpty, vmBlank: discard
   of vmBool:
     if value.boolVal: items.add(value)
   of vmString:
@@ -74,7 +74,7 @@ proc hb_with_normalizer(value: VMValue, args: varargs[VMValue]): VMValue =
   ## is kept whole (it becomes the context, not an iteration).
   var items: seq[VMValue] = @[]
   case value.kind
-  of vmNull, vmEmpty: discard
+  of vmNull, vmEmpty, vmBlank: discard
   of vmBool:
     if value.boolVal: items.add(value)
   of vmString:

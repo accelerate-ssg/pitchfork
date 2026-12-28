@@ -12,6 +12,7 @@ type
     tkFalse            # false
     tkNil              # nil, null
     tkEmpty            # empty
+    tkBlank            # blank
     
     # ============ OPERATORS ============
     # Comparison
