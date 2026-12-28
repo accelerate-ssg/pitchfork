@@ -360,6 +360,21 @@ proc to_int64*(v: VMValue, strict: bool = true): int64 =
       raise newException(ValueError, "expected a number, got " & $v.kind)
     else: 0'i64
 
+proc loop_segment*(items: seq[VMValue], offset, limit: int64): seq[VMValue] =
+  ## The items a loop with this offset and limit runs over. A negative
+  ## offset starts before the first item, so it uses up some of the limit
+  ## and adds nothing, and a limit that ends before the first item leaves
+  ## none. `high(int64)` is no limit.
+  if limit <= 0: return @[]
+  let first = max(offset, 0)
+  # A start this far out leaves nothing to run over, or no limit at all
+  let from_here = clamp(offset, low(int32).int64, items.len.int64)
+  let stop = if limit >= items.len.int64 - from_here: items.len.int64
+             else: from_here + limit
+  if first == 0 and stop == items.len.int64: items
+  elif first >= stop: @[]
+  else: items[first ..< stop]
+
 proc finish_iterator*(vm: var VM, iter_index: int = -1) =
   ## Clean up a finished iterator: save offset, remove from stack, delete
   ## loop variable from locals. The enclosing loop's forloop needs no
@@ -889,7 +904,7 @@ proc execute*(vm: var VM): string =
     # Loops
     of opBeginLoop:
       # Pop limit and offset values if present (limit is on top, then offset, then collection)
-      var limit_val = -1'i64  # -1 means no limit
+      var limit_val = high(int64)  # no limit
       var offset_val = 0'i64  # 0 means no offset
 
       if inst.hasLimit:
@@ -967,15 +982,8 @@ proc execute*(vm: var VM): string =
 
       let total_items = items.len
 
-      # Apply offset
-      if offset_val > 0 and offset_val < items.len.int64:
-        items = items[offset_val..^1]
-      elif offset_val >= items.len.int64:
-        items = @[]
-
-      # Apply limit
-      if limit_val >= 0 and limit_val < items.len.int64:
-        items = items[0..<limit_val]
+      if inst.hasLimit or inst.hasOffset or inst.hasOffsetContinue:
+        items = items.loop_segment(offset_val, limit_val)
 
       # Apply reversed
       if inst.isReversed:

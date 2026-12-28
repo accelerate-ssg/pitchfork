@@ -1087,13 +1087,15 @@ proc compile_tablerow(c: var Compiler, tokens: openArray[Token]) =
     c.compile_expression(tokens, colsPos + 2, valEnd)
 
   # Emit tablerow_begin via opCallTag
-  # tagData: [varIndex, hasCols, hasLimit, hasOffset]
+  # tagData: [varIndex, hasCols, hasLimit, hasOffset, endOffset]
   let beginTagId = c.intern_string("tablerow_begin")
+  let beginPos = c.instructions.len
   c.emit(Instruction(op: opCallTag, tagId: beginTagId,
     tagData: @[iter_varId.int32,
                (if hasCols: 1'i32 else: 0'i32),
                (if hasLimit: 1'i32 else: 0'i32),
-               (if hasOffset: 1'i32 else: 0'i32)]))
+               (if hasOffset: 1'i32 else: 0'i32),
+               0'i32]))  # endOffset, patched below
 
   # Mark body start position
   let bodyStart = c.instructions.len
@@ -1101,8 +1103,17 @@ proc compile_tablerow(c: var Compiler, tokens: openArray[Token]) =
   # Move past the tablerow tag
   c.current_section += 1
 
+  # break and continue in the body belong to this loop, not to a for around it
+  c.loop_depth += 1
+  c.break_jumps.add(@[])
+  c.continue_jumps.add(@[])
+
   # Compile loop body (until endtablerow)
   c.compile_until(@[tkEndtablerow])
+
+  # continue still closes its cell, which is what tablerow_iter begins with
+  for continuePos in c.continue_jumps[^1]:
+    c.patch_jump(continuePos)
 
   # Emit tablerow_iter via opCallTag
   # tagData: [endOffset, bodyOffset] — endOffset will be patched
@@ -1111,10 +1122,21 @@ proc compile_tablerow(c: var Compiler, tokens: openArray[Token]) =
   c.emit(Instruction(op: opCallTag, tagId: iterTagId,
     tagData: @[0'i32, (bodyStart - c.instructions.len - 1).int32]))
 
+  # break lands past tablerow_iter, on an instruction only it reaches
+  if c.break_jumps[^1].len > 0:
+    for breakPos in c.break_jumps[^1]:
+      c.patch_jump(breakPos)
+    c.emit(Instruction(op: opCallTag, tagId: c.intern_string("tablerow_break"), tagData: @[]))
+
+  c.break_jumps.setLen(c.break_jumps.len - 1)
+  c.continue_jumps.setLen(c.continue_jumps.len - 1)
+  c.loop_depth -= 1
+
   # After loop
   let afterLoop = c.instructions.len
 
-  # Patch the iter instruction's end offset (tagData[0])
+  # Patch the end offsets: past the body when there is nothing to loop over
+  c.instructions[beginPos].tagData[4] = (afterLoop - beginPos - 1).int32
   c.instructions[iterPos].tagData[0] = (afterLoop - iterPos - 1).int32
 
   # Move past endtablerow
