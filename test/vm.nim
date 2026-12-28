@@ -736,12 +736,21 @@ suite "Date filter":
       checkpoint bad
       check date(vmString(bad), "%Y") == bad
 
+  test "A leap second is the start of the next minute":
+    check date(vmString("2016-12-31T23:59:60+01:00"), "%F %T %:z") == "2017-01-01 00:00:00 +01:00"
+
+  test "A time that cannot be passes through":
+    for bad in ["2024-01-07 22:60:03", "2024-01-07 22:10:61", "2024-01-07T06:04:14+01",
+                "2024-01-07T06:04:14+01:60"]:
+      checkpoint bad
+      check date(vmString(bad), "%Y") == bad
+
   test "Directives give what Ruby's strftime gives":
     let time = vmString("2024-01-07 09:05:03")
     for (format, want) in [("%k|%l|%-d|%e", " 9| 9|7| 7"), ("%V %G %g %u %w %U %W", "01 2024 24 7 0 01 01"),
                            ("%D %F %T %R", "01/07/24 2024-01-07 09:05:03 09:05"), ("%r", "09:05:03 AM"),
                            ("%c", "Sun Jan  7 09:05:03 2024"), ("%^a %#p %P", "SUN am am"),
-                           ("%_m %05d %-H", " 1 00007 9"), ("%Q %", "%Q %")]:
+                           ("%_m %05d %-H", " 1 00007 9"), ("%5a|%-5a|%05a", "  Sun|Sun|00Sun"), ("%Q %", "%Q %")]:
       checkpoint format
       check date(time, format) == want
     check date(vmString("2021-01-01"), "%V %G") == "53 2020"

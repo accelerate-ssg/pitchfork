@@ -93,7 +93,7 @@ proc parse_iso(input: string, dt: var DateTime): bool =
     if not input.digits(pos, 2, minute): return false
     expect ':'
     if not input.digits(pos, 2, second): return false
-    if hour > 23 or minute > 59 or second > 59: return false
+    if hour > 23 or minute > 59 or second > 60: return false
     if pos + 1 < input.len and input[pos] == '.' and input[pos + 1] in Digits:
       inc pos
       var unit = 100_000_000
@@ -105,8 +105,9 @@ proc parse_iso(input: string, dt: var DateTime): bool =
       if separator == ' ' and pos < input.len and input[pos] == ' ': inc pos
       if not input.parse_offset(pos, seconds_east): return false
   if pos != input.len: return false
-  dt = dateTime(year, Month(month), day, hour, minute, second, nanosecond,
+  dt = dateTime(year, Month(month), day, hour, minute, min(second, 59), nanosecond,
                 fixed_offset(seconds_east))
+  if second == 60: dt += initDuration(seconds = 1)    # a leap second
   true
 
 proc parse_date(input: string, dt: var DateTime): bool =
@@ -123,11 +124,17 @@ proc parse_date(input: string, dt: var DateTime): bool =
   false
 
 proc padded(value, width: int, pad: char): string =
-  let sign = if value < 0: "-" else: ""
-  result = $abs(value)
-  if pad == '0': result = sign & align(result, width - sign.len, '0')
-  elif pad == ' ': result = align(sign & result, width)
-  else: result = sign & result
+  ## A number at least this wide, unless pad is '\0'. The sign goes before
+  ## zeros and after spaces.
+  var room = if pad == '\0': 0 else: width - ord(value < 0) - 1
+  var rest = abs(value) div 10
+  while rest > 0:
+    dec room
+    rest = rest div 10
+  if value < 0 and pad != ' ': result.add '-'
+  for _ in 1 .. room: result.add pad
+  if value < 0 and pad == ' ': result.add '-'
+  result.addInt abs(value)
 
 proc liquid_date_format(dt: DateTime, format: string): string
 
@@ -202,7 +209,7 @@ proc directive(dt: DateTime, conversion: char, flags: set[char], colons, width: 
   else: return false
   if '^' in flags or ('#' in flags and conversion in {'a', 'A', 'b', 'B', 'h', 'P'}):
     text = text.toUpperAscii
-  text = align(text, width, if '0' in flags: '0' else: ' ')
+  if '-' notin flags: text = align(text, width, if '0' in flags: '0' else: ' ')
   true
 
 proc liquid_date_format(dt: DateTime, format: string): string =

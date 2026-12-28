@@ -89,6 +89,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `{{ empty.title }}`, are variables of that name.
 - `contains` finds the keys of an object. It was always false.
 - An ordering comparison with `empty` is false instead of raising.
+- `date` passes a time that cannot be, such as `22:60:03`, and one with an
+  offset of only hours, `T06:04:14+01`, through as they are. Both raised a
+  `Defect`, which a host does not catch.
 - A `when` after an `else` in a `case` is run also when an earlier `when`
   matched. It was skipped along with the `else`.
 

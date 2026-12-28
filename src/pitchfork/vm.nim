@@ -194,11 +194,7 @@ proc can_order(a, b: VMValue): bool {.inline.} =
   const unordered = {vmNull, vmBlank, vmEmpty}
   a.kind notin unordered and b.kind notin unordered
 
-# execute runs every instruction from one procedure, so what the C compiler
-# inlines into it, or what it keeps a temporary for, slows down every other
-# instruction. These are kept out of it.
-
-proc string_property(s, name: string): VMValue {.noinline.} =
+proc string_property(s, name: string): VMValue =
   ## What `text.size` and the like give.
   case name
   of "size", "length": VMValue(kind: vmInt, intVal: s.len.int64)
@@ -206,7 +202,7 @@ proc string_property(s, name: string): VMValue {.noinline.} =
   of "last": s.last_character()
   else: VMValue(kind: vmNull)
 
-proc holds(vm: VM, haystack, needle: VMValue): bool {.noinline.} =
+proc holds(vm: VM, haystack, needle: VMValue): bool =
   ## `contains`: a substring of a string, an element of a list or a key of an
   ## object. Nothing contains nil or false.
   if not haystack.is_truthy or not needle.is_truthy: return false
@@ -386,7 +382,7 @@ proc to_int64*(v: VMValue, strict: bool = true): int64 =
       raise newException(ValueError, "expected a number, got " & $v.kind)
     else: 0'i64
 
-proc loop_segment*(items: seq[VMValue], offset, limit: int64): seq[VMValue] {.noinline.} =
+proc loop_segment*(items: seq[VMValue], offset, limit: int64): seq[VMValue] =
   ## The items a loop with this offset and limit runs over. A negative
   ## offset starts before the first item, so it uses up some of the limit
   ## and adds nothing, and a limit that ends before the first item leaves
