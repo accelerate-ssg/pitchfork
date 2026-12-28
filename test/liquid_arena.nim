@@ -99,7 +99,7 @@ const
   sinks = ["{% assign r = $1 %}{{ r }}", "{{ $1 | json }}",
     "{% assign r = $1 %}{% for p in r %}[{{ p.title }}{{ p.tags | size }}{{ p[0] }}]{% else %}none{% endfor %}",
     "{% assign r = $1 %}{{ r.size }}/{{ r.first.title }}/{{ r.last | json }}/{{ r[1].title }}{{ r[-1].meta.k }}",
-    "{% assign r = $1 %}{% if r == empty %}empty{% endif %}{% if r contains 'a' %}has a{% endif %}{% if r == posts %}same{% endif %}",
+    "{% assign r = $1 %}{% if r == empty %}empty{% endif %}{% if r == blank %}blank{% endif %}{% if r contains 'a' %}has a{% endif %}{% if r == posts %}same{% endif %}",
     "{% assign r = $1 %}{% render 'mapped', list: r %}|{% include 'shared', shared: r %}",
     "{% capture r %}{{ $1 }}{% endcapture %}{{ r | size }}{{ r | first }}",
     "{% assign r = $1 %}{% tablerow p in r cols: 2 %}{{ p.title }}{% endtablerow %}"]
@@ -260,6 +260,28 @@ suite "what a list filter reads":
     check f.pushes(["more"], %1)
     check f.pushes(["none"], %1)
 
+  test "a comparison with blank or empty reads whether there is anything":
+    for keyword in ["blank", "empty"]:
+      f = fixture(data)
+      for templ in ["{% if posts == $1 %}none{% endif %}{% if site == $1 %}none{% endif %}",
+                    "{% if $1 != posts %}some{% endif %}{% unless $1 == site %}some{% endunless %}",
+                    "{% case posts %}{% when $1 %}none{% endcase %}{% case site %}{% when $1 %}none{% endcase %}"]:
+        let templ = templ.replace("$1", keyword)
+        checkpoint templ
+        discard f.show(templ)
+        check not f.sets(["posts", "0"], "title", %"changed")
+        check not f.sets(["posts", "1"], "brand_new", %1)
+        check not f.sets(["site"], "url", %"changed")
+        check not f.sets(["site"], "brand_new", %1)
+      # Nothing in it now, so anything added changes the answer
+      discard f.show("{% if none == " & keyword & " %}none{% endif %}")
+      check f.pushes(["none"], %1)
+      discard f.show("{% if hollow == " & keyword & " %}none{% endif %}")
+      check f.sets(["hollow"], "brand_new", %1)
+      # And a list with something in it can lose it
+      discard f.show("{% if posts == " & keyword & " %}none{% endif %}")
+      check f.sets([], "posts", %*[])
+
   test "a comparison of whole elements still reads them":
     for call in ["sort | size", "uniq | size", "join: ','", "json", "sort_natural | size"]:
       checkpoint call
@@ -363,7 +385,8 @@ proc random_template(r: var Rand): string =
   const uses = ["{{ r | size }}", "{{ r }}", "{{ r | json }}", "{{ r.first.$f }}", "{{ r.last.$f }}",
     "{{ r[1].$f }}", "{% for p in r %}{{ p.$f }},{% endfor %}", "{{ r | map: '$f' | join: ',' }}",
     "{% for p in r limit: 2 %}{% if p.$f %}y{% else %}n{% endif %}{% endfor %}",
-    "{% if r == empty %}e{% endif %}", "{% if r contains 'a' %}a{% endif %}",
+    "{% if r == empty %}e{% endif %}", "{% if r == blank %}b{% endif %}",
+    "{% if r contains 'a' %}a{% endif %}",
     "{% render 'mapped', list: r %}", "{% include 'shared', shared: r %}",
     "{% capture t %}{{ r }}{% endcapture %}{{ t | size }}"]
   proc fill(r: var Rand, s: string): string = s.replace("$f", fields[r.rand(fields.high)])

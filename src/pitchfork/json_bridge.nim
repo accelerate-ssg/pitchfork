@@ -50,7 +50,7 @@ proc vmvalue_to_json*(val: VMValue): JsonNode =
   case val.kind
   of vmNull:
     return newJNull()
-  of vmEmpty:
+  of vmEmpty, vmBlank:
     return newJNull()
   of vmBool:
     return newJBool(val.boolVal)

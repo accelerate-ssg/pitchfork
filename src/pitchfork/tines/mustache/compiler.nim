@@ -47,7 +47,7 @@ proc mustache_section_normalizer(value: VMValue, args: varargs[VMValue]): VMValu
   ## here deliberately, which is why the rule lives in the tine.
   var items: seq[VMValue] = @[]
   case value.kind
-  of vmNull, vmEmpty:
+  of vmNull, vmEmpty, vmBlank:
     discard
   of vmBool:
     if value.boolVal: items.add(value)
@@ -74,7 +74,7 @@ proc mustache_block_normalizer(value: VMValue, args: varargs[VMValue]): VMValue 
   ## cannot go through the section normalizer, where "" is falsy.
   var items: seq[VMValue] = @[]
   case value.kind
-  of vmNull, vmEmpty:
+  of vmNull, vmEmpty, vmBlank:
     discard
   else:
     items.add(value)
