@@ -18,6 +18,7 @@ type
     # Compilation options
     strict*: bool  # Strict mode for Ruby Liquid compatibility
     when_value: bool  # The next expression is a value a `when` compares against
+    condition: bool   # The next expression is the condition of an if or unless
 
     # Tag registration
     tag_registry*: Table[string, TagRegistration]  ## Registered tag compilers
@@ -152,16 +153,28 @@ proc compile_until(c: var Compiler, stop_tags: seq[TokenKind]) =
     c.compile_section(section)
 
 # Expression compilation
+const value_words = {tkTrue, tkFalse, tkNil, tkEmpty, tkBlank}
+
+proc is_word(c: Compiler, token: Token): bool =
+  ## An identifier or any keyword: after a dot they all name a property.
+  token.kind == tkIdentifier or c.input[token.start] in {'a'..'z', 'A'..'Z', '_'}
+
+proc compile_condition(c: var Compiler, tokens: openArray[Token], start, stop: int) =
+  c.condition = true
+  c.compile_expression(tokens, start, stop)
+
 proc compile_expression(c: var Compiler, tokens: openArray[Token], 
                       start: int, stop: int) =
-  if start >= stop:
-    c.emit(Instruction(op: opPushNull))
-    return
-
-  # Only the value itself sees this, not an index or a filter argument
+  # Only the value itself sees these, not an index or a filter argument
   # nested in it.
   let is_when_value = c.when_value
   c.when_value = false
+  let is_condition = c.condition
+  c.condition = false
+
+  if start >= stop:
+    c.emit(Instruction(op: opPushNull))
+    return
 
   # Each comparison is a unit, and `and`/`or` join the units right to left
   # with no precedence between them: `a or b and c` is `a or (b and c)`,
@@ -172,8 +185,10 @@ proc compile_expression(c: var Compiler, tokens: openArray[Token],
     of tkLeftParen, tkLeftBracket: inc depth
     of tkRightParen, tkRightBracket: dec depth
     of tkAnd, tkOr:
-      if depth == 0:
+      if depth == 0 and (i == start or tokens[i - 1].kind != tkDot):
+        c.condition = is_condition
         c.compile_expression(tokens, start, i)
+        c.condition = is_condition
         c.compile_expression(tokens, i + 1, stop)
         c.emit(Instruction(op: if tokens[i].kind == tkAnd: opAnd else: opOr))
         return
@@ -182,12 +197,12 @@ proc compile_expression(c: var Compiler, tokens: openArray[Token],
   var pos = start
   
   # First, compile the primary expression (left side)
-  let token = tokens[pos]
-  # `blank` with a segment after it, `blank.title` or `blank['title']`, is
-  # a variable of that name and not the keyword, as in Ruby Liquid.
-  let names_variable = token.kind == tkBlank and pos + 1 < stop and
-    tokens[pos + 1].kind in {tkDot, tkLeftBracket}
-  case (if names_variable: tkIdentifier else: token.kind)
+  var token = tokens[pos]
+  # `empty.a` and `nil['a']` look into a variable of that name
+  if token.kind in value_words and pos + 1 < stop and
+     tokens[pos + 1].kind in {tkDot, tkLeftBracket}:
+    token.kind = tkIdentifier
+  case token.kind
   of tkIdentifier:
     let name = c.input[token.start..<token.stop]
     # Validate identifier in strict mode - @ signs are not allowed
@@ -228,20 +243,16 @@ proc compile_expression(c: var Compiler, tokens: openArray[Token],
     c.emit(Instruction(op: opPushNull))
     inc pos
 
-  of tkEmpty:
-    c.emit(Instruction(op: opPushEmpty))
-    inc pos
-
-  of tkBlank:
+  of tkEmpty, tkBlank:
     # The special value only where something is compared with it: on
     # either side of a comparison, or as a `when` value. Anywhere else
-    # `blank` is the empty string, as in Ruby Liquid, so that is what an
+    # both are the empty string, as in Ruby Liquid, so that is what an
     # assign stores and what a filter gets.
     const comparisons = {tkEq, tkNeq, tkLt, tkLte, tkGt, tkGte, tkContains}
     if is_when_value or
        (pos > 0 and tokens[pos - 1].kind in comparisons) or
        (pos + 1 < stop and tokens[pos + 1].kind in comparisons):
-      c.emit(Instruction(op: opPushBlank))
+      c.emit(Instruction(op: if token.kind == tkEmpty: opPushEmpty else: opPushBlank))
     else:
       c.emit(Instruction(op: opPushString, stringId: c.intern_string("")))
     inc pos
@@ -249,6 +260,7 @@ proc compile_expression(c: var Compiler, tokens: openArray[Token],
   of tkNot:
     # Unary not operator
     inc pos
+    c.condition = is_condition
     c.compile_expression(tokens, pos, stop)
     c.emit(Instruction(op: opNot))
     return
@@ -305,6 +317,7 @@ proc compile_expression(c: var Compiler, tokens: openArray[Token],
       inc endPos
 
     # Compile the expression inside parens
+    c.condition = is_condition
     c.compile_expression(tokens, pos, endPos - 1)
     pos = endPos  # Skip past the right paren
     
@@ -317,9 +330,9 @@ proc compile_expression(c: var Compiler, tokens: openArray[Token],
     let op = tokens[pos]
     case op.kind
     of tkDot:
-      # Property access. `blank` names a property here, not the keyword.
+      # Property access. A keyword names a property here.
       inc pos
-      if pos < stop and tokens[pos].kind in {tkIdentifier, tkBlank}:
+      if pos < stop and c.is_word(tokens[pos]):
         let prop_name = c.input[tokens[pos].start..<tokens[pos].stop]
         let propId = c.intern_string(prop_name)
         c.emit(Instruction(op: opGetProp, stringId: propId))
@@ -327,8 +340,20 @@ proc compile_expression(c: var Compiler, tokens: openArray[Token],
       elif pos < stop and tokens[pos].kind == tkNumber:
         # Numeric index after dot is not allowed in standard Liquid - should error
         raise newException(ValueError, "Numeric index after dot notation is not allowed. Use bracket notation instead: [" & $tokens[pos].start & "]")
+      elif c.strict:
+        raise newException(ValueError, "Expected a property name after '.'")
         
-    of tkIdentifier:
+    of tkIdentifier, tkIn:
+      # A word where an operator belongs: `if a startswith b`. Reading on
+      # would answer some other question than the one the template asks.
+      let word = c.input[op.start ..< op.stop]
+      if is_condition and op.start > tokens[pos - 1].stop:
+        raise newException(ValueError, "Unknown operator '" & word & "'")
+      if c.strict:
+        raise newException(ValueError, "Unexpected '" & word & "' in expression")
+      if op.kind == tkIn:
+        inc pos
+        continue
       # Identifier directly after bracket (e.g., products[0]title)
       # Treat as property access without dot
       let prop_name = c.input[tokens[pos].start..<tokens[pos].stop]
@@ -444,6 +469,8 @@ proc compile_expression(c: var Compiler, tokens: openArray[Token],
       return
       
     of tkDoubleDot:
+      if c.strict and (start == 0 or tokens[start - 1].kind != tkLeftParen):
+        raise newException(ValueError, "A range must be in parentheses")
       inc pos
       c.compile_expression(tokens, pos, stop)
       c.emit(Instruction(op: opRange))
@@ -578,6 +605,8 @@ proc compile_assign(c: var Compiler, tokens: openArray[Token]) =
   # Validate that token[1] is a valid assign target (identifier or number)
   if c.strict and tokens[1].kind notin {tkIdentifier, tkNumber}:
     raise newException(ValueError, "Invalid assign target")
+  if c.strict and tokens[2].kind != tkAssign:
+    raise newException(ValueError, "Expected '=' after the assign target")
   let var_name = c.input[tokens[1].start..<tokens[1].stop]
   # Validate variable name in strict mode
   if c.strict and ('@' in var_name or '?' in var_name):
@@ -754,7 +783,7 @@ proc compile_for(c: var Compiler, tokens: openArray[Token]) =
   # Validate collection expression starts with a valid token in strict mode
   if c.strict and inPos + 1 < collectionEnd:
     let collToken = tokens[inPos + 1]
-    if collToken.kind notin {tkIdentifier, tkLeftParen, tkString, tkNumber, tkTrue, tkFalse, tkNil, tkBlank}:
+    if collToken.kind notin {tkIdentifier, tkLeftParen, tkString, tkNumber, tkTrue, tkFalse, tkNil, tkEmpty, tkBlank}:
       raise newException(ValueError, "Invalid for-loop collection expression")
 
   # Compile collection expression (without limit/offset)
@@ -891,7 +920,7 @@ proc compile_if(c: var Compiler, tokens: openArray[Token], isTopLevel: bool = tr
     if doBlankCheck:
       c.emit(Instruction(op: opBeginBlankCheck))
 
-  c.compile_expression(tokens, 1, tokens.len)
+  c.compile_condition(tokens, 1, tokens.len)
   let jumpIfFalse = c.emit_jump(opJumpIfFalse)
 
   # Move past the if tag
@@ -1122,11 +1151,12 @@ proc compile_tablerow(c: var Compiler, tokens: openArray[Token]) =
   c.emit(Instruction(op: opCallTag, tagId: iterTagId,
     tagData: @[0'i32, (bodyStart - c.instructions.len - 1).int32]))
 
-  # break lands past tablerow_iter, on an instruction only it reaches
+  # break lands on one of its own, which only it reaches: without a body to
+  # go back to, tablerow_iter closes the cell and ends the table
   if c.break_jumps[^1].len > 0:
     for breakPos in c.break_jumps[^1]:
       c.patch_jump(breakPos)
-    c.emit(Instruction(op: opCallTag, tagId: c.intern_string("tablerow_break"), tagData: @[]))
+    c.emit(Instruction(op: opCallTag, tagId: iterTagId, tagData: @[0'i32, 0'i32]))
 
   c.break_jumps.setLen(c.break_jumps.len - 1)
   c.continue_jumps.setLen(c.continue_jumps.len - 1)
@@ -1172,7 +1202,7 @@ proc compile_unless(c: var Compiler, tokens: openArray[Token]) =
   let doBlankCheck = c.is_blank_block(c.current_section + 1, tkEndunless)
   if doBlankCheck:
     c.emit(Instruction(op: opBeginBlankCheck))
-  c.compile_expression(tokens, 1, tokens.len)
+  c.compile_condition(tokens, 1, tokens.len)
   let jumpIfTrue = c.emit_jump(opJumpIfTrue)  # Skip body if condition is true
 
   # Move past the unless tag
@@ -1198,7 +1228,7 @@ proc compile_unless(c: var Compiler, tokens: openArray[Token]) =
       c.patch_jump(lastSkipJump)
 
       # Compile elsif condition
-      c.compile_expression(section.tokens, 1, section.tokens.len)
+      c.compile_condition(section.tokens, 1, section.tokens.len)
       lastSkipJump = c.emit_jump(opJumpIfFalse)
 
       c.current_section += 1
@@ -1328,7 +1358,8 @@ proc compile_case(c: var Compiler, tokens: openArray[Token]) =
 
     of tkElse:
       # Skip the else body if any earlier when value matches, as Ruby
-      # Liquid does; the case value stays on the stack for endcase.
+      # Liquid does; a when or an else after it still gets its turn. The
+      # case value stays on the stack for endcase.
       var skipElse: seq[int] = @[]
       for val in whenValues:
         c.emit(Instruction(op: opDup))
@@ -1337,7 +1368,7 @@ proc compile_case(c: var Compiler, tokens: openArray[Token]) =
         c.emit(Instruction(op: opEqual))
         skipElse.add(c.emit_jump(opJumpIfTrue))
       c.current_section += 1
-      c.compile_until(@[tkEndcase])
+      c.compile_until(@[tkWhen, tkElse, tkEndcase])
       for jump in skipElse:
         c.patch_jump(jump)
 
@@ -2695,6 +2726,62 @@ when isMainModule:
       check not result.hasInstruction(opDup)
       check not result.hasInstruction(opEqual)
       check result.bytecode.validateJumps()
+
+    test "A when and an else after an else are compiled":
+      let source = "{% case x %}{% when 1 %}a{% else %}b{% when 2 %}c{% else %}d{% endcase %}"
+      let result = compile(lex(source), source)
+      check result.bytecode.validateJumps()
+      for text in ["a", "b", "c", "d"]:
+        check text in result.strings
+
+  suite "Tablerow":
+    test "Break and continue jump to places inside the program":
+      for source in ["{% tablerow i in l %}{% break %}{% endtablerow %}",
+                     "{% tablerow i in l %}{% if i %}{% continue %}{% endif %}x{% endtablerow %}",
+                     "{% for a in l %}{% tablerow i in l %}{% break %}{% endtablerow %}{% break %}{% endfor %}"]:
+        checkpoint source
+        check compile(lex(source), source).bytecode.validateJumps()
+
+  suite "Keywords and operators":
+    proc compiles(source: string, strict = false): bool =
+      try:
+        discard compile(lex(source), source, strict = strict)
+        true
+      except ValueError: false
+
+    test "A keyword after a dot is a property":
+      for word in ["empty", "blank", "nil", "true", "if", "for", "in", "not", "contains", "and", "or"]:
+        checkpoint word
+        let source = "{{ page." & word & " }}"
+        let result = compile(lex(source), source)
+        check result.hasInstruction(opGetProp)
+        check word in result.strings
+
+    test "Empty is a value of its own only where it is compared with":
+      for (source, compared) in [("{% if x == empty %}a{% endif %}", true),
+                                 ("{% if empty != x %}a{% endif %}", true),
+                                 ("{% case x %}{% when empty %}a{% endcase %}", true),
+                                 ("{{ empty }}", false), ("{% assign x = empty %}", false)]:
+        checkpoint source
+        check compile(lex(source), source).hasInstruction(opPushEmpty) == compared
+
+    test "An unknown operator in a condition is an error":
+      for condition in ["a startswith b", "a in b", "x and a endswith b", "(a haskey b)", "not a is b"]:
+        checkpoint condition
+        check not compiles("{% if " & condition & " %}x{% endif %}")
+        check not compiles("{% unless " & condition & " %}x{% endunless %}")
+        check not compiles("{% if y %}{% elsif " & condition & " %}x{% endif %}")
+
+    test "Words that follow each other elsewhere are an error only in strict mode":
+      check compiles("{{ a b }}")
+      check not compiles("{{ a b }}", strict = true)
+      # and a condition that is cut short does not change what comes after it
+      check compiles("{% if a and %}x{% endif %}{{ a b }}")
+
+    test "Strict mode rejects a malformed path":
+      for path in ["a..b", "a.['b']", "a[0]b"]:
+        checkpoint path
+        check not compiles("{{ " & path & " }}", strict = true)
 
   suite "Strict Mode":
     test "Unknown tag raises in strict mode":

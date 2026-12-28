@@ -510,6 +510,70 @@ suite "VM Literals":
     echo "Nil output: '", output, "'"
     check "Nil: " in output
 
+suite "Empty, contains and keywords":
+  let data = {"none": vmString(""), "list": to_vm_value(empty_array),
+              "page": make_object(("empty", vmString("E")), ("contains", vmString("C")), ("if", vmString("I"))),
+              "empty": make_object(("a", vmString("own")))}.toTable
+  proc holds(condition: string): bool =
+    render_template("{% if " & condition & " %}T{% else %}F{% endif %}", data) == "T"
+
+  test "Only a string, a list or an object can be empty":
+    check holds("none == empty")
+    check holds("list == empty")
+    check not holds("nil == empty")
+    check not holds("missing == empty")
+    check holds("missing != empty")
+
+  test "Ordering against empty is false":
+    for condition in ["empty > 1", "empty < 1", "1 >= empty", "none <= empty"]:
+      checkpoint condition
+      check not holds(condition)
+
+  test "Empty is the empty string where nothing is compared with it":
+    check render_template("[{{ empty }}]{{ empty | default: 'd' }}", data) == "[]d"
+    check render_template("{% assign e = empty %}{% if list == e %}T{% else %}F{% endif %}", data) == "F"
+
+  test "A keyword names a property, or a variable that is looked into":
+    check render_template("{{ page.empty }}{{ page.contains }}{{ page.if }}", data) == "ECI"
+    check render_template("{{ empty.a }}{{ empty['a'] }}", data) == "ownown"
+
+  test "Contains finds keys, and never nil or false":
+    check holds("page contains 'if'")
+    check not holds("page contains 'E'")
+    check not holds("'false nil' contains false")
+    check not holds("'abc' contains missing")
+    check holds("'a1' contains 1")
+
+  test "Every when gets its turn, an else only if none before it matched":
+    proc on(value: string): string =
+      render_template("{% case " & value & " %}{% when 1 %}a{% else %}b{% when 2 %}c{% else %}d{% endcase %}", data)
+    check on("1") == "a"
+    check on("2") == "bc"
+    check on("3") == "bd"
+
+suite "Tablerow":
+  let data = {"l": vmArray(@[vmInt(1), vmInt(2), vmInt(3)]), "none": to_vm_value(empty_array)}.toTable
+  proc table(body: string, params = ""): string =
+    render_template("{% tablerow i in l " & params & " %}" & body & "{% endtablerow %}", data)
+      .multiReplace(("\n", ""), (" class=\"row1\"", ""), (" class=\"col1\"", ""),
+                    (" class=\"col2\"", ""), (" class=\"col3\"", ""))
+
+  test "Break ends the table and closes what is open":
+    check table("{% if i == 2 %}{% break %}{% endif %}{{ i }}") == "<tr><td>1</td><td></td></tr>"
+
+  test "Break stays inside the table":
+    check render_template("{% for a in l %}{{ a }}{% tablerow i in l %}{% break %}{% endtablerow %}{% endfor %}", data)
+      .count("</tr>") == 3
+
+  test "Continue goes to the next cell":
+    check table("{% if i == 2 %}{% continue %}{% endif %}{{ i }}") == "<tr><td>1</td><td></td><td>3</td></tr>"
+
+  test "A negative limit gives no cells":
+    check "<td" notin table("{{ i }}", "limit: -1")
+
+  test "An empty list gives one empty row":
+    check render_template("{% tablerow i in none %}x{% endtablerow %}", data) == "<tr class=\"row1\">\n</tr>\n"
+
 suite "VM Filters":
   test "Upcase filter":
     let source = "{{ name | upcase }}"
@@ -560,11 +624,46 @@ suite "VM Filters":
         " %}{{ x.name }}", data) == "b"
 
   test "First and last of a value with no elements are nil":
-    let data = {"text": vmString("abc"), "number": vmInt(5)}.toTable
-    for source in ["{% assign x = text | first %}", "{% assign x = number | last %}",
+    let data = {"number": vmInt(5)}.toTable
+    for source in ["{% assign x = number | first %}", "{% assign x = number | last %}",
                    "{% assign x = missing | first %}"]:
       checkpoint source
       check render_template(source & "{% if x %}truthy{% else %}falsy{% endif %}", data) == "falsy"
+
+  test "First and last of a string are its characters":
+    let data = {"text": vmString("åbcö"), "none": vmString("")}.toTable
+    check render_template("{{ text | first }}{{ text | last }}{{ text.first }}{{ text.last }}", data) == "åöåö"
+    for value in ["none.first", "none.last"]:
+      checkpoint value
+      check render_template("{% if " & value & " == '' %}empty{% endif %}", data) == "empty"
+
+  test "has, find, find_index and reject":
+    let data = {"items": vmArray(@[
+        make_object(("name", vmString("a")), ("n", vmInt(1))), VMValue(kind: vmNull),
+        make_object(("name", vmString("b")), ("ok", VMValue(kind: vmBool, boolVal: true)))]),
+      "words": to_vm_value(@["zoo", "ape"]),
+      "numbers": vmArray(@[vmInt(1), vmInt(4)])}.toTable
+    for (expression, want) in [
+        ("items | has: 'ok'", "true"), ("items | has: 'name', 'b'", "true"),
+        ("items | has: 'name', 'c'", "false"), ("nothing | has: 'a'", "false"),
+        ("items | find_index: 'ok'", "2"), ("items | find_index: 'n', 1", "0"),
+        ("items | find_index: 'n', 2", ""), ("items | reject: 'n' | size", "2"),
+        ("items | reject: 'name' | size", "1"), ("words | find: 'pe'", "ape"),
+        ("words | reject: 'oo' | join: ','", "ape"), ("numbers | has: 4", "true"),
+        ("numbers | has: 2", "false"), ("numbers | find_index: 4", "1")]:
+      checkpoint expression
+      check render_template("{{ " & expression & " }}", data) == want
+    check render_template("{% assign x = items | find: 'name', 'b' %}{{ x.ok }}", data) == "true"
+    check render_template("{% assign x = items | find: 'name', 'c' %}{% if x == nil %}nil{% endif %}", data) == "nil"
+    expect ValueError:
+      discard render_template("{{ numbers | has: 'name' }}", data)
+
+  test "String filters on whitespace":
+    let data = {"t": vmString(" a  b\n\tc ")}.toTable
+    check render_template("{{ t | squish }}", data) == "a b c"
+    check render_template("{{ t | split: ' ' | join: '|' }}", data) == "a|b|c"
+    check render_template("{{ t | truncatewords: 5 }}", data) == " a  b\n\tc "
+    check render_template("{{ '<' | h }}", data) == "&lt;"
 
   test "A filter applied to nil first still gives a string":
     let data = {"items": to_vm_value(empty_array)}.toTable
@@ -628,6 +727,25 @@ suite "Date filter":
   test "A timestamp is in UTC":
     check date(vmInt(1704670200), "%Y-%m-%d %H:%M %z %Z") == "2024-01-07 23:30 +0000 UTC"
     check date(vmString("1704670200"), "%Y-%m-%d %H:%M %z %Z") == "2024-01-07 23:30 +0000 UTC"
+
+  test "A time can have a fraction, and an offset after a space":
+    let time = vmString("2024-01-07 09:05:03.0125 +05:30")
+    check date(time, "%H:%M:%S %L %N %3N %:z") == "09:05:03 012 012500000 012 +05:30"
+    check date(vmString("2024-01-07T09:05:03.5Z"), "%L") == "500"
+    for bad in ["2024-01-07 09:05:03.", "2024-02-30", "2024-01-07 24:00:00", "2024-01-07 09:05:03 +5"]:
+      checkpoint bad
+      check date(vmString(bad), "%Y") == bad
+
+  test "Directives give what Ruby's strftime gives":
+    let time = vmString("2024-01-07 09:05:03")
+    for (format, want) in [("%k|%l|%-d|%e", " 9| 9|7| 7"), ("%V %G %g %u %w %U %W", "01 2024 24 7 0 01 01"),
+                           ("%D %F %T %R", "01/07/24 2024-01-07 09:05:03 09:05"), ("%r", "09:05:03 AM"),
+                           ("%c", "Sun Jan  7 09:05:03 2024"), ("%^a %#p %P", "SUN am am"),
+                           ("%_m %05d %-H", " 1 00007 9"), ("%Q %", "%Q %")]:
+      checkpoint format
+      check date(time, format) == want
+    check date(vmString("2021-01-01"), "%V %G") == "53 2020"
+    check date(vmString("2024-12-30"), "%V %G") == "01 2025"
 
   test "A colon not followed by z passes through":
     check date(vmString("2024-01-07"), "%:|%:x") == "%:|%:x"

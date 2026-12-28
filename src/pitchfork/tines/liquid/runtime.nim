@@ -164,7 +164,10 @@ proc tag_tablerow_begin(vm: var VM, inst: Instruction) =
 
 proc tag_tablerow_iter(vm: var VM, inst: Instruction) =
   ## Tablerow iteration - handle cell closing, row wrapping, iteration
-  # tagData layout: [endOffset, bodyOffset]
+  # tagData layout: [endOffset, bodyOffset]. The body is behind this
+  # instruction, so a bodyOffset of 0 is no body: a {% break %}, after which
+  # this cell is the last. It is not a handler of its own because every
+  # render pays for each handler there is.
   let end_offset = inst.tagData[0]
   let body_offset = inst.tagData[1]
 
@@ -177,7 +180,7 @@ proc tag_tablerow_iter(vm: var VM, inst: Instruction) =
     # Metadata is rebuilt lazily by the first tablerowloop lookup of
     # the new cell.
     state.tablerowloop_valid = false
-    if state.index >= state.items.len:
+    if state.index >= state.items.len or body_offset == 0:
       vm.emit_output("</tr>\n")
       vm.locals.del(state.var_name)
       vm.tablerow_iters.setLen(vm.tablerow_iters.len - 1)
@@ -197,12 +200,6 @@ proc tag_tablerow_iter(vm: var VM, inst: Instruction) =
       vm.locals[state.var_name] = state.items[idx]
       vm.pc += body_offset
 
-proc tag_tablerow_break(vm: var VM, inst: Instruction) =
-  ## {% break %} inside tablerow - close the cell and the row, and end the loop
-  if vm.tablerow_iters.len > 0:
-    vm.emit_output("</td></tr>\n")
-    vm.locals.del(vm.tablerow_iters.pop().var_name)
-
 proc register_liquid_runtime*(vm: var VM) =
   ## Register all Liquid tag runtime handlers
   vm.tag_handlers["increment"] = tag_increment
@@ -212,7 +209,6 @@ proc register_liquid_runtime*(vm: var VM) =
   vm.tag_handlers["ifchanged_end"] = tag_ifchanged_end
   vm.tag_handlers["tablerow_begin"] = tag_tablerow_begin
   vm.tag_handlers["tablerow_iter"] = tag_tablerow_iter
-  vm.tag_handlers["tablerow_break"] = tag_tablerow_break
 
 proc register_liquid_tag_handlers*(vm: var VM) {.deprecated: "renamed to register_liquid_runtime".} =
   register_liquid_runtime(vm)

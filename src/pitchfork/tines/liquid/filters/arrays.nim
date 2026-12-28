@@ -47,6 +47,8 @@ proc first_filter(arena: ptr Arena, value: VMValue, args: varargs[VMValue]): VMV
     return VMValue(kind: vmArray, arrayVal: @[
       VMValue(kind: vmString, stringVal: arena[].objGetKey(id, 0)),
       wrap_arena_node(arena[], arena[].objGetVal(id, 0))])
+  of vmString:
+    return value.stringVal.first_character()
   else: discard
   VMValue(kind: vmNull)
 
@@ -65,6 +67,8 @@ proc last_filter(arena: ptr Arena, value: VMValue, args: varargs[VMValue]): VMVa
       return wrap_arena_node(arena[], arena[].arrGet(id, length - 1))
   elif value.kind == vmArray and value.arrayVal.len > 0:
     return value.arrayVal[^1]
+  elif value.kind == vmString:
+    return value.stringVal.last_character()
   VMValue(kind: vmNull)
 
 register_lazy_filter("last", last_filter)
@@ -359,6 +363,21 @@ proc uniq_filter(arena: ptr Arena, value: VMValue, args: varargs[VMValue]): VMVa
 
 register_lazy_filter("uniq", uniq_filter)
 
+proc field_matches(found, target: VMValue): bool =
+  ## Whether a field, nil when there is none, is the one a filter asks for.
+  ## Without a target, or with an undefined one, any truthy value will do.
+  if found.isNil or found.kind == vmNull: false
+  elif target.kind == vmNull: found.kind != vmBool or found.boolVal
+  elif found.kind != target.kind: false
+  else:
+    # A list or an object never matches, lazy or not
+    case found.kind
+    of vmBool: found.boolVal == target.boolVal
+    of vmInt: found.intVal == target.intVal
+    of vmFloat: found.floatVal == target.floatVal
+    of vmString: found.stringVal == target.stringVal
+    else: false
+
 # Filters array based on a property value
 proc where_filter(arena: ptr Arena, value: VMValue, args: varargs[VMValue]): VMValue =
   # Check for empty or undefined value first
@@ -383,28 +402,85 @@ proc where_filter(arena: ptr Arena, value: VMValue, args: varargs[VMValue]): VMV
     raise newException(ValueError, "where filter requires at least 1 argument (property name)")
 
   let propName = args[0].stringVal
-  # Without a target, or with an undefined one, any truthy value will do
   let target = if args.len == 2: args[1] else: VMValue(kind: vmNull)
 
   result = VMValue(kind: vmArray, arrayVal: @[])
   for item in value.arrayVal:
-    let found = arena.field(item, propName)
-    if found.isNil or found.kind == vmNull: continue
-    let matches =
-      if target.kind == vmNull:
-        found.kind != vmBool or found.boolVal
-      elif found.kind != target.kind: false
-      else:
-        # A list or an object never matches, lazy or not
-        case found.kind
-        of vmBool: found.boolVal == target.boolVal
-        of vmInt: found.intVal == target.intVal
-        of vmFloat: found.floatVal == target.floatVal
-        of vmString: found.stringVal == target.stringVal
-        else: false
-    if matches: result.arrayVal.add(item)
+    if arena.field(item, propName).field_matches(target): result.arrayVal.add(item)
 
 register_lazy_filter("where", where_filter)
+
+# reject, has, find and find_index ask one question of each item: does it have
+# the property, or, with a second argument, is the property that value? An item
+# that is no object is its own property: a string matches when it contains the
+# text asked for, a number when it is the number.
+type Question = object
+  items: seq[VMValue]
+  wanted, target: VMValue
+
+proc question(arena: ptr Arena, name: string, value: VMValue,
+              args: openArray[VMValue]): Question =
+  if args.len notin 1 .. 2:
+    raise newException(ValueError, name & " filter takes 1 or 2 arguments")
+  result.wanted = args[0]
+  result.target = if args.len == 2: args[1] else: VMValue(kind: vmNull)
+  # Nested lists count as one, and anything else as a list of itself
+  if value.kind != vmNull: arena.add_flat(value, result.items)
+
+proc matches(arena: ptr Arena, q: Question, item: VMValue): bool =
+  case item.kind
+  of vmObject, vmNode:
+    q.wanted.kind == vmString and
+      arena.field(item, q.wanted.stringVal).field_matches(q.target)
+  of vmString:
+    q.wanted.kind == vmString and q.wanted.stringVal in item.stringVal and
+      q.wanted.field_matches(q.target)
+  of vmInt, vmFloat:
+    if q.wanted.kind == vmString:
+      raise newException(ValueError,
+        "cannot select the property '" & q.wanted.stringVal & "' of a number")
+    q.wanted.kind != vmNull and item.field_matches(q.wanted) and
+      item.field_matches(q.target)
+  else: false
+
+# The items where does not pick
+proc reject_filter(arena: ptr Arena, value: VMValue, args: varargs[VMValue]): VMValue =
+  let q = arena.question("reject", value, args)
+  result = VMValue(kind: vmArray)
+  if q.wanted.kind == vmNull: return    # an undefined property, as for where
+  for item in q.items:
+    if not arena.matches(q, item): result.arrayVal.add(item)
+
+register_lazy_filter("reject", reject_filter)
+
+proc first_match(arena: ptr Arena, q: Question): int =
+  ## Reads no further than the first item that matches.
+  for i, item in q.items:
+    if arena.matches(q, item): return i
+  -1
+
+# Whether any item matches
+proc has_filter(arena: ptr Arena, value: VMValue, args: varargs[VMValue]): VMValue =
+  VMValue(kind: vmBool, boolVal: arena.first_match(arena.question("has", value, args)) >= 0)
+
+register_lazy_filter("has", has_filter)
+
+# The first item that matches, or nil
+proc find_filter(arena: ptr Arena, value: VMValue, args: varargs[VMValue]): VMValue =
+  let q = arena.question("find", value, args)
+  let i = arena.first_match(q)
+  if i < 0: VMValue(kind: vmNull) else: q.items[i]
+
+register_lazy_filter("find", find_filter)
+nil_result_filters.incl("find")
+
+# The position of the first item that matches, or nil
+proc find_index_filter(arena: ptr Arena, value: VMValue, args: varargs[VMValue]): VMValue =
+  let i = arena.first_match(arena.question("find_index", value, args))
+  if i < 0: VMValue(kind: vmNull) else: VMValue(kind: vmInt, intVal: i.int64)
+
+register_lazy_filter("find_index", find_index_filter)
+nil_result_filters.incl("find_index")
 
 # Sorts an array by a property of each element
 proc sort_by_filter(arena: ptr Arena, value: VMValue, args: varargs[VMValue]): VMValue =
