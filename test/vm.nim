@@ -238,13 +238,30 @@ suite "VM Conditionals":
     check render_template(assign & "{% if empty_list == b %}T{% else %}F{% endif %}", data) == "F"
     check render_template(assign & "{% case nothing %}{% when b %}T{% else %}F{% endcase %}", data) == "F"
 
+  test "Blank with a segment after it reads the variable of that name":
+    let data = {
+      "blank": make_object(("a", vmInt(42)), ("b", vmString(""))),
+      "nothing": vmNull(),
+    }.toTable
+    check render_template("[{{ blank.a }}][{{ blank['a'] }}]", data) == "[42][42]"
+    check render_template("{% if blank.a == 42 %}T{% else %}F{% endif %}", data) == "T"
+    check render_template("{% if 42 == blank.a %}T{% else %}F{% endif %}", data) == "T"
+    check render_template("{% case 42 %}{% when blank.a %}T{% else %}F{% endcase %}", data) == "T"
+    # The variable on one side, the keyword on the other
+    check render_template("{% if blank.b == blank %}T{% else %}F{% endif %}", data) == "T"
+    check render_template("{% if blank == blank.a %}T{% else %}F{% endif %}", data) == "F"
+    # Without a segment it is the keyword still
+    check render_template("{% if nothing == blank %}T{% else %}F{% endif %}", data) == "T"
+    check render_template("[{{ blank }}]", data) == "[]"
+
   test "Blank is a keyword, but still a property name":
     let data = {
       "blank": vmString("shadowed"),
       "blanket": vmString("wool"),
       "page": make_object(("blank", vmString("prop"))),
     }.toTable
-    # The keyword wins over a variable of that name, as in Ruby Liquid
+    # On its own the keyword wins over a variable of that name, as in
+    # Ruby Liquid
     check render_template("[{{ blank }}]", data) == "[]"
     check render_template("{% assign blank = 'x' %}[{{ blank }}]", data) == "[]"
     check render_template("[{{ blanket }}]", data) == "[wool]"
