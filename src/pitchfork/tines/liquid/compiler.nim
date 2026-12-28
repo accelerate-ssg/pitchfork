@@ -549,7 +549,37 @@ proc compile_output(c: var Compiler, section: Section) =
   c.emit(Instruction(op: opOutput))
 
 # Tag compilation procedures
+proc open_block(c: var Compiler, ending: Instruction) =
+  ## A block starts that `ending` ends at runtime. A break that leaves the
+  ## block has to run it too.
+  c.open_blocks.add(ending)
+
+proc end_block(c: var Compiler) =
+  c.emit(c.open_blocks.pop())
+
+proc end_blocks_in_loop(c: var Compiler) =
+  ## End every block open in the innermost loop, or outside a loop in this
+  ## template, for a jump out of them. They stay open for what follows.
+  for i in countdown(c.open_blocks.high, c.loop_blocks):
+    c.emit(c.open_blocks[i])
+
+proc begin_loop(c: var Compiler): int =
+  ## What compile_break and compile_continue belong to from here on. Returns
+  ## what end_loop needs to give them back to the loop around this one.
+  c.loop_depth += 1
+  c.break_jumps.add(@[])
+  c.continue_jumps.add(@[])
+  result = c.loop_blocks
+  c.loop_blocks = c.open_blocks.len
+
+proc end_loop(c: var Compiler, outer: int) =
+  c.break_jumps.setLen(c.break_jumps.len - 1)
+  c.continue_jumps.setLen(c.continue_jumps.len - 1)
+  c.loop_depth -= 1
+  c.loop_blocks = outer
+
 proc compile_break(c: var Compiler) =
+  c.end_blocks_in_loop()
   if c.loop_depth > 0:
     let jumpPos = c.emit_jump(opJump)
     c.break_jumps[^1].add(jumpPos)
@@ -559,6 +589,7 @@ proc compile_break(c: var Compiler) =
     c.emit(Instruction(op: opBreak, levels: 1))
 
 proc compile_continue(c: var Compiler) =
+  c.end_blocks_in_loop()
   if c.loop_depth > 0:
     let jumpPos = c.emit_jump(opJump)
     c.continue_jumps[^1].add(jumpPos)
@@ -579,6 +610,7 @@ proc compile_capture(c: var Compiler, tokens: openArray[Token]) =
   
   # Emit begin capture instruction
   c.emit(Instruction(op: opBeginCapture))
+  c.open_block(Instruction(op: opEndCapture, varId: varId))
   
   # Move past the capture tag itself
   c.current_section += 1
@@ -587,8 +619,7 @@ proc compile_capture(c: var Compiler, tokens: openArray[Token]) =
   # This will compile nested captures recursively
   c.compile_until(@[tkEndcapture])
   
-  # Emit end capture instruction
-  c.emit(Instruction(op: opEndCapture, varId: varId))
+  c.end_block()
   
   # Now move past the endcapture tag
   # current_section is pointing AT the endcapture tag (from compile_until)
@@ -597,6 +628,10 @@ proc compile_capture(c: var Compiler, tokens: openArray[Token]) =
     if section.kind == skTag and section.tokens.len > 0 and 
        section.tokens[0].kind == tkEndcapture:
       c.current_section += 1 
+
+proc begin_blank_check(c: var Compiler) =
+  c.emit(Instruction(op: opBeginBlankCheck))
+  c.open_block(Instruction(op: opEndBlankCheck))
 
 proc compile_assign(c: var Compiler, tokens: openArray[Token]) =
   if tokens.len < 4:
@@ -731,6 +766,18 @@ proc compile_include_render(c: var Compiler, tokens: openArray[Token], withConte
     includeForVar: includeForVar
   ))
 
+  # A break or continue in an included partial does what one written here
+  # would. With no loop and no block around the include there is nothing to
+  # jump to, and the VM stops, as it does for one written here.
+  if withContext and includeForVar < 0 and (c.loop_depth > 0 or c.open_blocks.len > 0):
+    let include_pos = c.instructions.high
+    let carry_on = c.emit_jump(opJump)
+    c.instructions[include_pos].includeBreak = (c.instructions.high - include_pos).int32
+    c.compile_break()
+    c.instructions[include_pos].includeContinue = (c.instructions.high - include_pos).int32
+    c.compile_continue()
+    c.patch_jump(carry_on)
+
 proc compile_include(c: var Compiler, tokens: openArray[Token]) =
   c.compile_include_render(tokens, withContext = true)
 
@@ -739,8 +786,6 @@ proc compile_render(c: var Compiler, tokens: openArray[Token]) =
 
 proc compile_for(c: var Compiler, tokens: openArray[Token]) =
   let doBlankCheck = c.is_blank_block(c.current_section + 1, tkEndfor)
-  if doBlankCheck:
-    c.emit(Instruction(op: opBeginBlankCheck))
   if tokens.len < 4:
     c.current_section += 1  # Skip malformed for
     return
@@ -757,6 +802,8 @@ proc compile_for(c: var Compiler, tokens: openArray[Token]) =
   if inPos >= tokens.len:
     c.current_section += 1  # Skip malformed for
     return
+
+  if doBlankCheck: c.begin_blank_check()
 
   # Find limit, offset, and reversed positions in the token stream
   var collectionEnd = tokens.len  # End of collection expression
@@ -831,9 +878,7 @@ proc compile_for(c: var Compiler, tokens: openArray[Token]) =
                      hasLimit: hasLimit, hasOffset: hasOffset,
                      hasOffsetContinue: hasOffsetContinue,
                      isReversed: isReversed, loopNameId: loopNameId))
-  c.loop_depth += 1
-  c.break_jumps.add(@[])
-  c.continue_jumps.add(@[])
+  let outer_loop = c.begin_loop()
   
   # Mark loop start (after BeginLoop)
   let loopStart = c.instructions.len
@@ -855,20 +900,21 @@ proc compile_for(c: var Compiler, tokens: openArray[Token]) =
   let jumpBack = loopStart - c.instructions.len - 1
   c.emit(Instruction(op: opJump, offset: jumpBack.int32))
 
+  # break lands on an instruction only it reaches, which ends the loop that
+  # opIterNext did not get to end
+  if c.break_jumps[^1].len > 0:
+    for breakPos in c.break_jumps[^1]:
+      c.patch_jump(breakPos)
+    c.emit(Instruction(op: opEndLoop))
+
   # After the loop body: this is where opIterNext jumps when iteration ends
   let afterLoop = c.instructions.len
-
-  # Handle breaks and continues
-  for breakPos in c.break_jumps[^1]:
-    c.patch_jump(breakPos)
 
   for continuePos in c.continue_jumps[^1]:
     let continueOffset = loopStart - continuePos - 1
     c.instructions[continuePos] = Instruction(op: opJump, offset: continueOffset.int32)
 
-  c.break_jumps.setLen(c.break_jumps.len - 1)
-  c.continue_jumps.setLen(c.continue_jumps.len - 1)
-  c.loop_depth -= 1
+  c.end_loop(outer_loop)
 
   # Check for {% else %} block (default for empty collections)
   var hasElse = false
@@ -909,16 +955,14 @@ proc compile_for(c: var Compiler, tokens: openArray[Token]) =
        section.tokens[0].kind == tkEndfor:
       c.current_section += 1
 
-  if doBlankCheck:
-    c.emit(Instruction(op: opEndBlankCheck))
+  if doBlankCheck: c.end_block()
 
 proc compile_if(c: var Compiler, tokens: openArray[Token], isTopLevel: bool = true) =
   # Blank check only for the top-level if (not recursive elsif calls)
   var doBlankCheck = false
   if isTopLevel:
     doBlankCheck = c.is_blank_block(c.current_section + 1, tkEndif)
-    if doBlankCheck:
-      c.emit(Instruction(op: opBeginBlankCheck))
+    if doBlankCheck: c.begin_blank_check()
 
   c.compile_condition(tokens, 1, tokens.len)
   let jumpIfFalse = c.emit_jump(opJumpIfFalse)
@@ -964,8 +1008,7 @@ proc compile_if(c: var Compiler, tokens: openArray[Token], isTopLevel: bool = tr
   else:
     c.patch_jump(jumpIfFalse)
 
-  if isTopLevel and doBlankCheck:
-    c.emit(Instruction(op: opEndBlankCheck))
+  if isTopLevel and doBlankCheck: c.end_block()
 
 proc compile_increment(c: var Compiler, tokens: openArray[Token]) =
   # {% increment var %} - output current counter value (default 0), then increment
@@ -1133,9 +1176,7 @@ proc compile_tablerow(c: var Compiler, tokens: openArray[Token]) =
   c.current_section += 1
 
   # break and continue in the body belong to this loop, not to a for around it
-  c.loop_depth += 1
-  c.break_jumps.add(@[])
-  c.continue_jumps.add(@[])
+  let outer_loop = c.begin_loop()
 
   # Compile loop body (until endtablerow)
   c.compile_until(@[tkEndtablerow])
@@ -1158,9 +1199,7 @@ proc compile_tablerow(c: var Compiler, tokens: openArray[Token]) =
       c.patch_jump(breakPos)
     c.emit(Instruction(op: opCallTag, tagId: iterTagId, tagData: @[0'i32, 0'i32]))
 
-  c.break_jumps.setLen(c.break_jumps.len - 1)
-  c.continue_jumps.setLen(c.continue_jumps.len - 1)
-  c.loop_depth -= 1
+  c.end_loop(outer_loop)
 
   # After loop
   let afterLoop = c.instructions.len
@@ -1180,6 +1219,8 @@ proc compile_ifchanged(c: var Compiler, tokens: openArray[Token]) =
   # {% ifchanged %}...{% endifchanged %}
   let beginTagId = c.intern_string("ifchanged_begin")
   c.emit(Instruction(op: opCallTag, tagId: beginTagId, tagData: @[]))
+  c.open_block(Instruction(op: opCallTag, tagId: c.intern_string("ifchanged_end"),
+                           tagData: @[]))
 
   # Move past the ifchanged tag
   c.current_section += 1
@@ -1187,8 +1228,7 @@ proc compile_ifchanged(c: var Compiler, tokens: openArray[Token]) =
   # Compile body until endifchanged
   c.compile_until(@[tkEndifchanged])
 
-  let endTagId = c.intern_string("ifchanged_end")
-  c.emit(Instruction(op: opCallTag, tagId: endTagId, tagData: @[]))
+  c.end_block()
 
   # Move past endifchanged
   if c.current_section < c.sections.len:
@@ -1200,8 +1240,7 @@ proc compile_ifchanged(c: var Compiler, tokens: openArray[Token]) =
 proc compile_unless(c: var Compiler, tokens: openArray[Token]) =
   # Unless is the inverse of if: execute body when condition is FALSE
   let doBlankCheck = c.is_blank_block(c.current_section + 1, tkEndunless)
-  if doBlankCheck:
-    c.emit(Instruction(op: opBeginBlankCheck))
+  if doBlankCheck: c.begin_blank_check()
   c.compile_condition(tokens, 1, tokens.len)
   let jumpIfTrue = c.emit_jump(opJumpIfTrue)  # Skip body if condition is true
 
@@ -1267,18 +1306,17 @@ proc compile_unless(c: var Compiler, tokens: openArray[Token]) =
   for j in endJumps:
     c.patch_jump(j)
 
-  if doBlankCheck:
-    c.emit(Instruction(op: opEndBlankCheck))
+  if doBlankCheck: c.end_block()
 
 proc compile_case(c: var Compiler, tokens: openArray[Token]) =
   let doBlankCheck = c.is_blank_block(c.current_section + 1, tkEndcase)
-  if doBlankCheck:
-    c.emit(Instruction(op: opBeginBlankCheck))
+  if doBlankCheck: c.begin_blank_check()
   # Compile the expression being switched on
   if tokens.len > 1:
     c.compile_expression(tokens, 1, tokens.len)
   else:
     raise newException(ValueError, "case tag requires an expression")
+  c.open_block(Instruction(op: opPop))  # The case value, until endcase
 
   # Move past the case tag
   c.current_section += 1
@@ -1373,12 +1411,11 @@ proc compile_case(c: var Compiler, tokens: openArray[Token]) =
         c.patch_jump(jump)
 
     of tkEndcase:
-      c.emit(Instruction(op: opPop))  # Pop the case value
+      c.end_block()  # Pop the case value
       for jump in endJumps:
         c.patch_jump(jump)
       c.current_section += 1
-      if doBlankCheck:
-        c.emit(Instruction(op: opEndBlankCheck))
+      if doBlankCheck: c.end_block()
       return
 
     else:
@@ -2695,12 +2732,12 @@ when isMainModule:
       
       # Both captures should work, second overwrites first
 
-    test "Capture with break/continue (should not affect capture)":
+    test "A break in a capture ends the capture and then the loop":
       let source = """{% for i in items %}
     {% capture row %}
       {% if i.skip %}
         Row skipped
-        {% break %}  <!-- This break should affect the loop, not capture -->
+        {% break %}  <!-- leaves the capture and the loop -->
       {% endif %}
       Row: {{ i.value }}
     {% endcapture %}
@@ -2711,9 +2748,8 @@ when isMainModule:
       
       check result.bytecode.countInstructions(opBeginLoop) == 1
       check result.bytecode.countInstructions(opBeginCapture) == 1
-      check result.bytecode.countInstructions(opEndCapture) == 1
-      
-      # Break should compile but be associated with loop, not capture
+      # One where the capture ends and one on the way out to the break
+      check result.bytecode.countInstructions(opEndCapture) == 2
       check result.bytecode.validateJumps()
 
   suite "Case/When":
@@ -2733,6 +2769,32 @@ when isMainModule:
       check result.bytecode.validateJumps()
       for text in ["a", "b", "c", "d"]:
         check text in result.strings
+
+  suite "Break":
+    test "The blocks a break leaves are ended before it":
+      let source = "{% for i in l %}{% capture x %}{% case i %}{% when 1 %}{% break %}{% endcase %}{% endcapture %}{% endfor %}"
+      let result = compile(lex(source), source)
+      check result.bytecode.validateJumps()
+      # Once for the break and once where the block ends
+      check result.countInstructions(opEndCapture) == 2
+      check result.countInstructions(opPop) == 2
+      check result.countInstructions(opEndLoop) == 1
+
+    test "A loop without a break has nothing to end it early":
+      let source = "{% for i in l %}{% continue %}{% endfor %}"
+      check not compile(lex(source), source).hasInstruction(opEndLoop)
+
+    test "Only an include in a loop or a block has exits":
+      for (source, has_exits) in [("{% include 'a' %}", false), ("{% for i in l %}{% render 'a' %}{% endfor %}", false),
+                                  ("{% for i in l %}{% include 'a' %}{% endfor %}", true),
+                                  ("{% capture x %}{% include 'a' %}{% endcapture %}", true)]:
+        checkpoint source
+        let result = compile(lex(source), source)
+        check result.bytecode.validateJumps()
+        for inst in result.bytecode:
+          if inst.op == opInclude:
+            check (inst.includeBreak > 0) == has_exits
+            check (inst.includeContinue > 0) == has_exits
 
   suite "Tablerow":
     test "Break and continue jump to places inside the program":

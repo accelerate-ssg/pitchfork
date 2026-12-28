@@ -29,6 +29,9 @@ type
     loop_depth*: int
     break_jumps*: seq[seq[int]]    # Stack of break positions per loop
     continue_jumps*: seq[seq[int]] # Stack of continue positions per loop
+    open_blocks*: seq[Instruction] # What ends each block being compiled that
+                                   # keeps something on a runtime stack
+    loop_blocks*: int              # How many of them are outside the innermost loop
 
 proc init_emitter*(e: var Emitter, instruction_cap: int = 64) =
   ## Initialize emitter state on a freshly constructed (sub)object.
