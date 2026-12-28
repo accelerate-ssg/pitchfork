@@ -21,8 +21,8 @@ let testData = parseJson(readFile(jsonPath))
 #
 # The reference runs the arithmetic filters on Ruby BigDecimals built from
 # each operand's text, so it reports the answer a human would write. We use
-# doubles and record what doubles produce. These three are the whole of the
-# difference.
+# doubles and record what doubles produce. These three are all the arithmetic
+# there is a difference in.
 let ourResults = {
   "filters, minus, float value and float arg": ("7.9", "7.8999999999999995"),
   "filters, minus, string value and string arg": ("7.9", "7.8999999999999995"),

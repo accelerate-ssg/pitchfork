@@ -42,8 +42,10 @@ load-bearing.
 
 ## Run tests
 
-- Main suite: `nim c -r test/golden_liquid.nim` (874 Liquid conformance
-  tests). Run a group or single test by appending its quoted name.
+- Main suite: `nim c -r test/golden_liquid.nim` (1134 Liquid conformance
+  cases, from upstream golden-liquid; the ones skipped are named in it, with
+  the reason). Run a single test by appending its quoted name, or a group
+  with a glob: `test/golden_liquid "filters, has, *"`.
 - Engine and tine suites: `test/engine.nim` (hand-assembled bytecode),
   `test/vm.nim` (Liquid through the VM, incl. tracking), 
   `test/mustache_spec.nim` (official spec JSONs), `test/handlebars.nim`.
@@ -84,7 +86,9 @@ load-bearing.
   Add to these when a new feature is added and keep them passing when
   editing the implementation.
 - Main test suite is test/golden_liquid.nim and the helpers in
-  test/golden_liquid/helpers.nim
+  test/helpers.nim. test/golden_liquid.json is an unedited copy of an
+  upstream commit; the head of golden_liquid.nim says which and how to
+  update it
 
 # Modifications
 
