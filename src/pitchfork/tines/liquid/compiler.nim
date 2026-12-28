@@ -183,7 +183,11 @@ proc compile_expression(c: var Compiler, tokens: openArray[Token],
   
   # First, compile the primary expression (left side)
   let token = tokens[pos]
-  case token.kind
+  # `blank` with a segment after it, `blank.title` or `blank['title']`, is
+  # a variable of that name and not the keyword, as in Ruby Liquid.
+  let names_variable = token.kind == tkBlank and pos + 1 < stop and
+    tokens[pos + 1].kind in {tkDot, tkLeftBracket}
+  case (if names_variable: tkIdentifier else: token.kind)
   of tkIdentifier:
     let name = c.input[token.start..<token.stop]
     # Validate identifier in strict mode - @ signs are not allowed
@@ -1779,6 +1783,17 @@ when isMainModule:
         check result.hasInstruction(opPushString)
         check "" in result.strings
         check "blank" notin result.variables.required
+
+    test "Blank with a segment after it is a variable":
+      for source in ["{{ blank.title }}", "{{ blank['title'] }}",
+                     "{% if blank.title == 42 %}yes{% endif %}",
+                     "{% if 42 == blank.title %}yes{% endif %}",
+                     "{% case 42 %}{% when blank.title %}yes{% endcase %}"]:
+        checkpoint source
+        let result = compileTemplate(source)
+        check not result.hasInstruction(opPushBlank)
+        check result.countInstructions(opResolveName) == 1
+        check "blank" in result.variables.required
 
     test "Blank after a dot is a property name":
       let result = compileTemplate("{{ user.blank }}")

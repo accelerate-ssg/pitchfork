@@ -28,11 +28,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Breaking:** `blank` is a keyword, so a variable of that name can no
-  longer be read: `{{ blank }}` is the empty string whatever the context,
-  an `assign` or an include parameter says, as in Ruby Liquid. It was an
-  ordinary variable before, nil unless something set it, so `x == blank`
-  held only for nil and `x != blank` took the branch for an empty string.
+- **Breaking:** `blank` on its own is a keyword, so a variable of that name
+  can no longer be read whole: `{{ blank }}` is the empty string whatever
+  the context, an `assign` or an include parameter says, as in Ruby Liquid.
+  It was an ordinary variable before, nil unless something set it, so
+  `x == blank` held only for nil and `x != blank` took the branch for an
+  empty string. With a segment after it `blank` is still the variable:
+  `{{ blank.title }}` and `{{ blank['title'] }}` read into it. And
   `page.blank` and `page['blank']` still read the property.
 
 ## [0.6.0] - 2026-12-21
