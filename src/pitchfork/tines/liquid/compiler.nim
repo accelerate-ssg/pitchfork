@@ -17,6 +17,7 @@ type
 
     # Compilation options
     strict*: bool  # Strict mode for Ruby Liquid compatibility
+    when_value: bool  # The next expression is a value a `when` compares against
 
     # Tag registration
     tag_registry*: Table[string, TagRegistration]  ## Registered tag compilers
@@ -157,6 +158,11 @@ proc compile_expression(c: var Compiler, tokens: openArray[Token],
     c.emit(Instruction(op: opPushNull))
     return
 
+  # Only the value itself sees this, not an index or a filter argument
+  # nested in it.
+  let is_when_value = c.when_value
+  c.when_value = false
+
   # Each comparison is a unit, and `and`/`or` join the units right to left
   # with no precedence between them: `a or b and c` is `a or (b and c)`,
   # and `a and b or c` is `a and (b or c)`.
@@ -220,6 +226,20 @@ proc compile_expression(c: var Compiler, tokens: openArray[Token],
 
   of tkEmpty:
     c.emit(Instruction(op: opPushEmpty))
+    inc pos
+
+  of tkBlank:
+    # The special value only where something is compared with it: on
+    # either side of a comparison, or as a `when` value. Anywhere else
+    # `blank` is the empty string, as in Ruby Liquid, so that is what an
+    # assign stores and what a filter gets.
+    const comparisons = {tkEq, tkNeq, tkLt, tkLte, tkGt, tkGte, tkContains}
+    if is_when_value or
+       (pos > 0 and tokens[pos - 1].kind in comparisons) or
+       (pos + 1 < stop and tokens[pos + 1].kind in comparisons):
+      c.emit(Instruction(op: opPushBlank))
+    else:
+      c.emit(Instruction(op: opPushString, stringId: c.intern_string("")))
     inc pos
 
   of tkNot:
@@ -293,9 +313,9 @@ proc compile_expression(c: var Compiler, tokens: openArray[Token],
     let op = tokens[pos]
     case op.kind
     of tkDot:
-      # Property access
+      # Property access. `blank` names a property here, not the keyword.
       inc pos
-      if pos < stop and tokens[pos].kind == tkIdentifier:
+      if pos < stop and tokens[pos].kind in {tkIdentifier, tkBlank}:
         let prop_name = c.input[tokens[pos].start..<tokens[pos].stop]
         let propId = c.intern_string(prop_name)
         c.emit(Instruction(op: opGetProp, stringId: propId))
@@ -730,7 +750,7 @@ proc compile_for(c: var Compiler, tokens: openArray[Token]) =
   # Validate collection expression starts with a valid token in strict mode
   if c.strict and inPos + 1 < collectionEnd:
     let collToken = tokens[inPos + 1]
-    if collToken.kind notin {tkIdentifier, tkLeftParen, tkString, tkNumber, tkTrue, tkFalse, tkNil}:
+    if collToken.kind notin {tkIdentifier, tkLeftParen, tkString, tkNumber, tkTrue, tkFalse, tkNil, tkBlank}:
       raise newException(ValueError, "Invalid for-loop collection expression")
 
   # Compile collection expression (without limit/offset)
@@ -1266,6 +1286,7 @@ proc compile_case(c: var Compiler, tokens: openArray[Token]) =
         for vi, val in values:
           # Dup the case value for comparison
           c.emit(Instruction(op: opDup))
+          c.when_value = true
           c.compile_expression(section.tokens, val.start, val.stop)
           c.emit(Instruction(op: opEqual))
           let skipBody = c.emit_jump(opJumpIfFalse)
@@ -1285,6 +1306,7 @@ proc compile_case(c: var Compiler, tokens: openArray[Token]) =
       var skipElse: seq[int] = @[]
       for val in whenValues:
         c.emit(Instruction(op: opDup))
+        c.when_value = true
         c.compile_expression(c.sections[val.section].tokens, val.start, val.stop)
         c.emit(Instruction(op: opEqual))
         skipElse.add(c.emit_jump(opJumpIfTrue))
@@ -1729,6 +1751,43 @@ when isMainModule:
       let source = "{{ nil }}"
       let result = compileTemplate(source)
       check result.hasInstruction(opPushNull)
+
+    test "Blank literal":
+      let result = compileTemplate("{% if title == blank %}untitled{% endif %}")
+      check result.countInstructions(opPushBlank) == 1
+      check result.hasInstruction(opEqual)
+      # A keyword, not a variable the template needs
+      check "blank" notin result.variables.required
+      check "title" in result.variables.required
+
+    test "Blank is the special value only where it is compared":
+      for source in ["{% if blank != title %}titled{% endif %}",
+                     "{% unless title == blank %}titled{% endunless %}",
+                     "{% if title contains blank %}any{% endif %}",
+                     "{% case title %}{% when blank %}untitled{% endcase %}",
+                     "{% case title %}{% when 'a', blank %}untitled{% endcase %}"]:
+        checkpoint source
+        check compileTemplate(source).countInstructions(opPushBlank) == 1
+      # Anywhere else it is the empty string
+      for source in ["{{ blank }}", "{% assign nothing = blank %}", "{% if blank %}yes{% endif %}",
+                     "{{ blank | default: 'none' }}", "{{ title | append: blank }}",
+                     "{% for item in blank %}{% endfor %}",
+                     "{% case title %}{% when list[blank] %}{% endcase %}"]:
+        checkpoint source
+        let result = compileTemplate(source)
+        check not result.hasInstruction(opPushBlank)
+        check result.hasInstruction(opPushString)
+        check "" in result.strings
+        check "blank" notin result.variables.required
+
+    test "Blank after a dot is a property name":
+      let result = compileTemplate("{{ user.blank }}")
+      check result.bytecode.len == 3
+      check result.bytecode[0].op == opResolveName
+      check result.bytecode[1].op == opGetProp
+      check result.bytecode[2].op == opOutput
+      check not result.hasInstruction(opPushBlank)
+      check "blank" in result.strings
 
   suite "Filters":
     test "Simple filter":

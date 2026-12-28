@@ -5,6 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Liquid's `blank` keyword. `{% if title == blank %}` holds for nil, false,
+  a string that is empty or all whitespace, and a list or object with
+  nothing in it, as in Ruby Liquid. It works on either side of `==` and
+  `!=`, in `unless`, and as a `when` value. A number is never blank. Where
+  nothing is compared with it `blank` is the empty string, as in Ruby
+  Liquid: `{{ blank }}` renders nothing, `{{ blank | default: 'x' }}` gives
+  `x`, and `{% assign b = blank %}` makes `b` an empty string. Against an
+  arena the comparison reads whether a list or object has anything in it,
+  not what is in it, as with `empty`.
+- Whitespace, for `blank`, is ASCII whitespace, which is the rule Ruby
+  Liquid applies on its own. A Ruby Liquid with ActiveSupport loaded, as on
+  Shopify, also counts Unicode spaces such as a non-breaking space; those
+  are not blank in Pitchfork.
+- `vmBlank` in `VMValueKind` and the `opPushBlank` opcode, which carry the
+  keyword through the VM. A `case` over `VMValueKind` with no `else` needs
+  a branch for it.
+
+### Changed
+
+- **Breaking:** `blank` is a keyword, so a variable of that name can no
+  longer be read: `{{ blank }}` is the empty string whatever the context,
+  an `assign` or an include parameter says, as in Ruby Liquid. It was an
+  ordinary variable before, nil unless something set it, so `x == blank`
+  held only for nil and `x != blank` took the branch for an empty string.
+  `page.blank` and `page['blank']` still read the property.
+
 ## [0.6.0] - 2026-12-21
 
 ### Added

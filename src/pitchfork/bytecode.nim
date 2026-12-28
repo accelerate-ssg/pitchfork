@@ -11,6 +11,7 @@ type
     opPushTrue           # Push true
     opPushFalse          # Push false
     opPushEmpty          # Push empty (special value for empty comparisons)
+    opPushBlank          # Push blank (special value for blank comparisons)
     opPushInt            # Push int constant: [int64]
     opPushFloat          # Push float constant: [float64]
     opPushString         # Push string from constant pool: [stringId]
@@ -149,7 +150,7 @@ type
 
   VMValueKind* = enum
     vmNull, vmBool, vmInt, vmFloat, vmString, vmArray, vmObject, vmEmpty,
-    vmNode
+    vmNode, vmBlank
 
   # Values in the VM. Reference semantics: pushing, binding as context, or
   # storing a value shares it instead of deep-copying the subtree. Values
@@ -159,7 +160,7 @@ type
     case kind*: VMValueKind
     of vmNull:
       discard
-    of vmEmpty:
+    of vmEmpty, vmBlank:
       discard
     of vmBool:
       boolVal*: bool

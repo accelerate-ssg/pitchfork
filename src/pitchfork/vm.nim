@@ -115,9 +115,9 @@ proc expand_node*(vm: VM, v: VMValue): VMValue =
 
 proc operands(vm: VM, a, b: VMValue): (VMValue, VMValue) =
   ## Two values ready to compare. Equality consumes both wholesale, so
-  ## lazy ones materialize, except against `empty`: that only asks whether
-  ## there is anything in the other.
-  if a.kind == vmEmpty or b.kind == vmEmpty:
+  ## lazy ones materialize, except against `empty` or `blank`: those only
+  ## ask whether there is anything in the other.
+  if a.kind in {vmEmpty, vmBlank} or b.kind in {vmEmpty, vmBlank}:
     (vm.expand_node(a), vm.expand_node(b))
   else:
     (vm.materialize(a), vm.materialize(b))
@@ -139,12 +139,29 @@ proc is_empty(v: VMValue): bool =
   of vmObject: v.objectVal.len == 0
   else: false
 
+proc is_blank(v: VMValue): bool =
+  ## Nothing worth showing: nil, false, a string of nothing but
+  ## whitespace, or a list or object with nothing in it. A number is
+  ## never blank, and neither are `blank` and `empty` themselves.
+  case v.kind
+  of vmNull: true
+  of vmBool: not v.boolVal
+  of vmString: v.stringVal.allCharsInSet(Whitespace)
+  of vmArray: v.arrayVal.len == 0
+  of vmObject: v.objectVal.len == 0
+  else: false
+
 proc liquid_eq(a, b: VMValue): bool =
-  ## Liquid equality with cross-type numeric comparison and empty support
+  ## Liquid equality with cross-type numeric comparison and support for
+  ## the empty and blank special values
   if a.kind == vmEmpty:
     return b.is_empty()
   if b.kind == vmEmpty:
     return a.is_empty()
+  if a.kind == vmBlank:
+    return b.is_blank()
+  if b.kind == vmBlank:
+    return a.is_blank()
   if a.kind == b.kind:
     return a == b
   # Cross-type int/float comparison
@@ -171,8 +188,9 @@ proc liquid_compare(a, b: VMValue): int =
     "comparison of incompatible types: " & $a.kind & " <=> " & $b.kind)
 
 proc can_order(a, b: VMValue): bool {.inline.} =
-  ## <, <=, > and >= are false, not an error, with nil on either side.
-  a.kind != vmNull and b.kind != vmNull
+  ## <, <=, > and >= are false, not an error, with nil or blank on
+  ## either side.
+  a.kind notin {vmNull, vmBlank} and b.kind notin {vmNull, vmBlank}
 
 proc escape_html_str(s: string): string =
   result = newStringOfCap(s.len + 10)
@@ -508,6 +526,10 @@ proc execute*(vm: var VM): string =
 
     of opPushEmpty:
       vm.push(VMValue(kind: vmEmpty))
+      vm.push_path("")
+
+    of opPushBlank:
+      vm.push(VMValue(kind: vmBlank))
       vm.push_path("")
 
     of opPushTrue:

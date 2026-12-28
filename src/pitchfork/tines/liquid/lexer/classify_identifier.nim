@@ -12,6 +12,7 @@ proc classify_identifier*(input: string, start, stop: int): TokenKind  =
     if len == 6 and input.matchesAt(start + 1, "ssign"): return tkAssignTag
   of 'b':
     if len == 5 and input.matchesAt(start + 1, "reak"): return tkBreak
+    if len == 5 and input.matchesAt(start + 1, "lank"): return tkBlank
   of 'c':
     if len == 4 and input.matchesAt(start + 1, "ase"): return tkCase
     if len == 8 and input.matchesAt(start + 1, "ontinue"): return tkContinue
@@ -91,6 +92,13 @@ when isMainModule:
       check classify_identifier(input, 18, 23) == tkFalse
       check classify_identifier(input, 24, 29) == tkEmpty
       check classify_identifier(input, 30, 35) == tkIdentifier  # "nope!" is not a keyword
+
+    test "blank is a keyword":
+      let input = "blank blan blanks Blank"
+      check classify_identifier(input, 0, 5) == tkBlank
+      check classify_identifier(input, 6, 10) == tkIdentifier   # "blan" is not "blank"
+      check classify_identifier(input, 11, 17) == tkIdentifier  # "blanks" is not "blank"
+      check classify_identifier(input, 18, 23) == tkIdentifier  # keywords are case-sensitive
     
     test "Length 6 keywords":
       let input = "elseif unless endfor liquid assign foobar"

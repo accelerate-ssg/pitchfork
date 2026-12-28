@@ -201,8 +201,8 @@ proc `==`*(a, b: VMValue): bool =
       if aVal != b.objectVal[key]:
         return false
     return true
-  of vmEmpty:
-    return true  # All empty values are equal
+  of vmEmpty, vmBlank:
+    return true  # All empty values are equal, and all blank ones
   of vmNode:
     # Same node = same value. Two different nodes may hold equal data,
     # but callers that care (opEqual and friends) materialize before
@@ -238,8 +238,8 @@ proc hash*(v: VMValue): Hash =
     for k in keys:
       h = h !& hash(k)
       h = h !& hash(v.objectVal[k])
-  of vmEmpty:
-    discard  # All empty values hash the same
+  of vmEmpty, vmBlank:
+    discard  # All empty values hash the same, and all blank ones
   of vmNode:
     h = h !& hash(v.nodeVal)
 
@@ -263,8 +263,8 @@ proc to_bool*(v: VMValue): bool =
     return v.arrayVal.len > 0
   of vm_object:
     return v.objectVal.len > 0
-  of vmEmpty:
-    return false  # empty is falsy like null
+  of vmEmpty, vmBlank:
+    return false  # empty and blank are falsy like null
   of vmNode:
     # Emptiness would need arena access to tell; treat lazy containers
     # as truthy, like the eager container kinds.

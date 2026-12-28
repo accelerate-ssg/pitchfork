@@ -46,6 +46,8 @@ proc default_filter(arena: ptr Arena, value: VMValue, args: varargs[VMValue]): V
     expanded.arrayVal.len == 0
   of vmObject:
     expanded.objectVal.len == 0
+  of vmBlank:
+    true  # Outside a comparison `blank` stands for the empty string
   else:
     false
 

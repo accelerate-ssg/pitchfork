@@ -169,6 +169,88 @@ suite "VM Conditionals":
     check render_template(source, {"value": vmNull()}.toTable) == "No"
     check render_template(source, {"value": VMValue(kind: vmBool, boolVal: false)}.toTable) == "No"
 
+  test "Blank is nil, false, whitespace, or a list or object with nothing in it":
+    let empty_object = vmObject(initOrderedTable[string, VMValue]())
+    let cases = {
+      "nothing": (vmNull(), true),
+      "no": (VMValue(kind: vmBool, boolVal: false), true),
+      "empty_text": (vmString(""), true),
+      "spaces": (vmString(" \t\r\n\f\v"), true),
+      "empty_list": (to_vm_value(empty_array), true),
+      "empty_object": (empty_object, true),
+      "yes": (VMValue(kind: vmBool, boolVal: true), false),
+      "zero": (vmInt(0), false),
+      "zero_float": (vmFloat(0.0), false),
+      "text": (vmString(" a "), false),
+      # Liquid's own rule counts ASCII whitespace only
+      "nbsp": (vmString("\u00a0"), false),
+      "list": (to_vm_value(@[1]), false),
+      "object": (make_object(("title", vmString("t"))), false),
+    }
+    var data = initTable[string, VMValue]()
+    for (name, value) in cases: data[name] = value[0]
+    for (name, value) in cases:
+      checkpoint name
+      let (yes, no) = if value[1]: ("T", "F") else: ("F", "T")
+      check render_template("{% if " & name & " == blank %}T{% else %}F{% endif %}", data) == yes
+      check render_template("{% if blank == " & name & " %}T{% else %}F{% endif %}", data) == yes
+      check render_template("{% if " & name & " != blank %}T{% else %}F{% endif %}", data) == no
+      check render_template("{% unless " & name & " == blank %}T{% else %}F{% endunless %}", data) == no
+      check render_template("{% case " & name & " %}{% when blank %}T{% else %}F{% endcase %}", data) == yes
+    # A variable that is not there is nil
+    check render_template("{% if missing == blank %}T{% else %}F{% endif %}", data) == "T"
+    check render_template("{% if object.missing == blank %}T{% else %}F{% endif %}", data) == "T"
+    check render_template("{% if object.title != blank %}T{% else %}F{% endif %}", data) == "T"
+
+  test "Blank is not itself blank, nor empty":
+    let data = initTable[string, VMValue]()
+    check render_template("{% if blank == blank %}T{% else %}F{% endif %}", data) == "F"
+    check render_template("{% if blank == empty %}T{% else %}F{% endif %}", data) == "F"
+    check render_template("{% if empty == blank %}T{% else %}F{% endif %}", data) == "F"
+
+  test "Blank outside a comparison is the empty string":
+    let data = {"text": vmString("abc")}.toTable
+    check render_template("[{{ blank }}]", data) == "[]"
+    check render_template("{% if blank %}T{% else %}F{% endif %}", data) == "T"
+    check render_template("[{{ blank | default: 'd' }}]", data) == "[d]"
+    check render_template("[{{ blank | size }}]", data) == "[0]"
+    check render_template("[{{ blank | upcase }}]", data) == "[]"
+    check render_template("[{{ text | append: blank }}]", data) == "[abc]"
+    check render_template("{% for i in blank %}x{% else %}none{% endfor %}", data) == "none"
+    check render_template("[{{ blank | plus: 1 }}]", data) == "[1]"
+    check render_template("{% if text contains blank %}T{% else %}F{% endif %}", data) == "T"
+    for op in ["<", "<=", ">", ">="]:
+      checkpoint op
+      check render_template("{% if blank " & op & " 1 %}T{% else %}F{% endif %}", data) == "F"
+      check render_template("{% if 1 " & op & " blank %}T{% else %}F{% endif %}", data) == "F"
+
+  test "Blank assigned to a variable is the empty string":
+    let data = {
+      "nothing": vmNull(),
+      "empty_text": vmString(""),
+      "empty_list": to_vm_value(empty_array),
+    }.toTable
+    let assign = "{% assign b = blank %}"
+    check render_template(assign & "[{{ b }}][{{ b | size }}]", data) == "[][0]"
+    check render_template(assign & "{% if empty_text == b %}T{% else %}F{% endif %}", data) == "T"
+    # nil and an empty list are blank, but they are not the empty string
+    check render_template(assign & "{% if nothing == b %}T{% else %}F{% endif %}", data) == "F"
+    check render_template(assign & "{% if empty_list == b %}T{% else %}F{% endif %}", data) == "F"
+    check render_template(assign & "{% case nothing %}{% when b %}T{% else %}F{% endcase %}", data) == "F"
+
+  test "Blank is a keyword, but still a property name":
+    let data = {
+      "blank": vmString("shadowed"),
+      "blanket": vmString("wool"),
+      "page": make_object(("blank", vmString("prop"))),
+    }.toTable
+    # The keyword wins over a variable of that name, as in Ruby Liquid
+    check render_template("[{{ blank }}]", data) == "[]"
+    check render_template("{% assign blank = 'x' %}[{{ blank }}]", data) == "[]"
+    check render_template("[{{ blanket }}]", data) == "[wool]"
+    check render_template("[{{ page.blank }}][{{ page['blank'] }}]", data) == "[prop][prop]"
+    check render_template("{% if page.blank == blank %}T{% else %}F{% endif %}", data) == "F"
+
   test "Comparison operators":
     let source = "{% if age > 18 %}Adult{% else %}Minor{% endif %}"
     
