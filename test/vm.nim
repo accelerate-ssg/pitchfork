@@ -1,5 +1,5 @@
 # Pitchfork VM unit tests (compiled via the Liquid tine)
-import std/[unittest, tables, sets, strutils]
+import std/[unittest, tables, sets, strutils, random]
 import ../src/pitchfork/tines/liquid/api
 
 
@@ -626,6 +626,39 @@ suite "Break and continue":
     check show("{% case 1 %}{% when 1 %}{% for i in l %}{% case i %}{% when 2 %}{% break %}{% endcase %}{{ i }}{% endfor %}" &
       "{% when 2 %}two{% when 1 %}one{% endcase %}Z") == "1oneZ"
     check show("{% for i in l %}{% case i %}{% when 2 %}{% include 'continue' %}{% endcase %}{{ i }}{% endfor %}Z") == "13Z"
+
+  test "Nothing is left open, however blocks and breaks are nested":
+    var r = initRand(1)
+    proc block_of(depth: int): string
+    proc node(depth: int): string =
+      const atoms = ["a", " ", "{{ i }}", "{% break %}", "{% continue %}", "{% include 'break' %}",
+                     "{% include 'continue' %}", "{% include 'break_at_2' %}", "{% include 'in_capture' %}",
+                     "{% render 'nested' %}"]
+      const blocks = [("{% for i in l %}", "{% endfor %}"), ("{% for j in l %}", "{% else %}e{% endfor %}"),
+                      ("{% tablerow i in l %}", "{% endtablerow %}"), ("{% capture x %}", "{% endcapture %}"),
+                      ("{% ifchanged %}", "{% endifchanged %}"), ("{% if i == 2 %}", "{% endif %}"),
+                      ("{% if i %}{% else %}", "{% endif %}"), ("{% unless i == 2 %}", "{% endunless %}"),
+                      ("{% case i %}{% when 1, 2 %}", "{% else %}{% break %}{% endcase %}")]
+      if depth == 0 or r.rand(2) == 0: return r.sample(atoms)
+      let (first, last) = r.sample(blocks)
+      first & block_of(depth - 1) & last
+    proc block_of(depth: int): string =
+      for _ in 0 .. r.rand(2): result.add node(depth)
+    var broken = 0
+    for _ in 1 .. 3000:
+      let source = block_of(4)
+      let compiled = compile(lex(source), source)
+      var vm = new_liquid_vm(compiled.bytecode, compiled.strings, compiled.constants,
+                             unsafeAddr data, unsafeAddr partials)
+      discard vm.execute()
+      if vm.pending_break or vm.pending_continue: inc broken
+      let open = (vm.stack.len, vm.iterators.len, vm.tablerow_iters.len, vm.capture_stack.len,
+                  vm.capture_escape_stack.len, vm.blank_check_stack.len)
+      if open != (0, 0, 0, 0, 0, 0):
+        checkpoint source
+        check open == (0, 0, 0, 0, 0, 0)
+        break
+    check broken > 100    # some end the page early, and those count too
 
   test "Leaving a tablerow closes its cell and row":
     for leave in ["{% break %}", "{% include 'break' %}", "{% capture x %}{% break %}{% endcapture %}"]:

@@ -25,7 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `opEndLoop` opcode, which ends the innermost loop early, and
   `includeBreak` and `includeContinue` on `opInclude`, where to go on when a
   partial ends in a `break` or `continue`. A frontend that leaves them at 0
-  ends its program there.
+  ends its program there. `Iterator.body_end` and the index parameter of
+  `finish_iterator` are gone, since a loop no longer outlives a `break`.
 - `vmBlank` in `VMValueKind` and the `opPushBlank` opcode, which carry the
   keyword through the VM. A `case` over `VMValueKind` with no `else` needs
   a branch for it.
