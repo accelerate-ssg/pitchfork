@@ -5,7 +5,7 @@
 # Accepts JsonNode context data and returns rendered strings.
 # Mirrors liquid_lib.
 
-import std/[json, tables, sets]
+import std/[json, tables]
 import json_bridge
 import tines/handlebars/api
 
@@ -26,17 +26,6 @@ proc render*(template_source: string, context: JsonNode,
   let data = json_to_vm_table(context)
   result = api.render(compiled.bytecode, compiled.strings, compiled.constants,
                       root, data, partials)
-
-proc render_tracked*(template_source: string, context: JsonNode,
-                     partials: Table[string, string] = initTable[string, string]()):
-                     tuple[output: string, accessed: HashSet[string]] =
-  ## Compile and render a Handlebars template, also returning the set of
-  ## context variable paths that were accessed during rendering.
-  let compiled = compile_source(template_source)
-  let root = json_to_vmvalue(context)
-  let data = json_to_vm_table(context)
-  result = api.render_tracked(compiled.bytecode, compiled.strings, compiled.constants,
-                              root, data, partials)
 
 type
   CompiledTemplate* = object
@@ -62,13 +51,4 @@ proc render*(compiled: CompiledTemplate, context: JsonNode,
   let data = json_to_vm_table(context)
   result = api.render(compiled.bytecode, compiled.strings, compiled.constants,
                       root, data, partials)
-
-proc render_tracked*(compiled: CompiledTemplate, context: JsonNode,
-                     partials: Table[string, string] = initTable[string, string]()):
-                     tuple[output: string, accessed: HashSet[string]] =
-  ## Render a pre-compiled template with access tracking.
-  let root = json_to_vmvalue(context)
-  let data = json_to_vm_table(context)
-  result = api.render_tracked(compiled.bytecode, compiled.strings, compiled.constants,
-                              root, data, partials)
 
