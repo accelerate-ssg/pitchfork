@@ -1,6 +1,6 @@
 import json, unittest, tables, terminal, strutils
 
-import ../src/pitchfork/[bytecode, context_functions]
+import ../src/pitchfork/[bytecode, json_bridge]
 import ../src/pitchfork/tines/liquid/[types, api]
 
 type
@@ -76,7 +76,7 @@ proc goldenCase*(
     var rendered = ""
     var error = ""
     try:
-      rendered = renderCase(source, context.jsonToContext(), partials, strict)
+      rendered = renderCase(source, context.json_to_vm_table(), partials, strict)
     except CatchableError as e:
       error = $e.name & ": " & e.msg
     let passed = if invalid: error.len > 0 else: error.len == 0 and rendered in wanted
