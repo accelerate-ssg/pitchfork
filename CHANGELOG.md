@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Removed
+
+- **Breaking:** `render_tracked` with a `JsonNode` context, both the
+  template-source and the compiled-template overload, from `liquid_lib`,
+  `mustache_lib` and `handlebars_lib`. Render against an
+  `arena_context_store` arena instead, whose access log records what a
+  render read. The bytecode-level `render_tracked` of the Mustache and
+  Handlebars tines went with them; the Liquid tine's one stays.
+- **Breaking:** the `pitchfork/context_functions` module (`json_to_vm_value`,
+  `json_to_context`, `parse_json_context`, `to_vm_value`). Use
+  `json_bridge`'s `json_to_vmvalue` and `json_to_vm_table`; note that
+  `json_to_vm_table` gives an empty table for a non-object root where
+  `json_to_context` wrapped it under `data`.
+
 ## [0.7.0] - 2026-12-29
 
 ### Added

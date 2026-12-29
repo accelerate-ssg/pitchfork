@@ -3,7 +3,7 @@
 # Hand-authored conformance tests modeled on handlebars.js behavior for
 # the supported feature set (see compiler.nim header for scope notes).
 
-import std/[unittest, json, tables, sets]
+import std/[unittest, json, tables]
 import ../src/pitchfork/handlebars_lib
 import ../src/pitchfork/tines/handlebars/api as hb_api
 
@@ -196,11 +196,3 @@ suite "Handlebars @root and tracking":
     let ctx = %*{"title": "T", "items": [{"n": 1}]}
     check render("{{#each items}}{{@root.title}}{{/each}}", ctx) == "T"
 
-  test "render_tracked reports root accesses":
-    let (output, accessed) = render_tracked("{{a}}{{#if b}}{{c}}{{/if}}",
-                                            %*{"a": 1, "b": true, "c": 2, "d": 3})
-    check output == "12"
-    check "a" in accessed
-    check "b" in accessed
-    check "c" in accessed
-    check "d" notin accessed
