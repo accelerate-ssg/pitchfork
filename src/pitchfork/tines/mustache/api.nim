@@ -5,7 +5,7 @@
 # compile entirely to core opcodes — so wiring a VM only means setting
 # the partial compiler.
 
-import std/[tables, sets]
+import std/[tables]
 
 import ../../bytecode
 import ../../values
@@ -64,16 +64,3 @@ proc render*(bytecode: seq[Instruction], strings: seq[string],
   vm.ctx_stack.add(wrap_arena_node(arena[], context_root))
   result = vm.execute()
 
-proc render_tracked*(bytecode: seq[Instruction], strings: seq[string],
-                     constants: seq[VMValue], root: VMValue, data: Table[string, VMValue],
-                     partials: Table[string, string] = initTable[string, string]()):
-                     tuple[output: string, accessed: HashSet[string]] =
-  ## Render compiled Mustache bytecode and return both the output and the
-  ## set of context variable paths accessed during execution.
-  var vm = new_mustache_vm(bytecode, strings, constants, root,
-                           unsafeAddr data, unsafeAddr partials)
-  vm.track_access = true
-  vm.path_stack = @[]
-  vm.accessed_paths = initHashSet[string]()
-  let output = vm.execute()
-  result = (output, vm.accessed_paths)
