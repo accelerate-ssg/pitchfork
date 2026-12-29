@@ -397,14 +397,12 @@ proc loop_segment*(items: seq[VMValue], offset, limit: int64): seq[VMValue] =
   elif first >= stop: @[]
   else: items[first ..< stop]
 
-proc finish_iterator*(vm: var VM, iter_index: int = -1) =
-  ## Clean up a finished iterator: save offset, remove from stack, delete
+proc finish_iterator*(vm: var VM) =
+  ## End the innermost loop: save offset, remove its iterator, delete the
   ## loop variable from locals. The enclosing loop's forloop needs no
   ## restoring — popping this iterator is what brings it back into view.
-  let idx = if iter_index < 0: vm.iterators.len - 1 else: iter_index
-  let finished = vm.iterators[idx]
+  let finished = vm.iterators.pop()
   vm.loop_offsets[finished.var_name] = finished.original_offset + finished.items.len
-  vm.iterators.delete(idx)
   # The loop variable is scoped to the loop: restore what the name was
   # bound to before the loop began (an outer {% assign %} — including one
   # in the enclosing template when this loop runs inside a shared-scope
@@ -542,18 +540,6 @@ proc execute*(vm: var VM): string =
     inc vm.instruction_count
     when defined(opcode_coverage):
       opcode_seen.incl(inst.op)
-
-    # When pending break/continue is active, skip all instructions except
-    # opIterNext (which handles the break/continue) and opStoreVar (to pop stack)
-    if (vm.pending_break or vm.pending_continue) and inst.op != opIterNext:
-      # Skip instructions, but pop any stack values that were pushed
-      case inst.op
-      of opStoreVar:
-        discard vm.pop()
-        vm.pop_and_record()
-      else:
-        discard
-      continue
 
     case inst.op
     # Stack operations
@@ -935,19 +921,6 @@ proc execute*(vm: var VM): string =
       # Get loop variable name for offset: continue tracking
       let loop_var_name = vm.strings[inst.loopVarIndex]
 
-      # Clean up a stale iterator left behind by a loop that was broken out
-      # of: finishing it here is what records its loop_offsets entry for a
-      # later offset: continue. Only one this loop sits past, though —
-      # an iterator whose body still encloses us belongs to a running loop,
-      # and on the name alone {% for item in a %}{% for item in b %} would
-      # finish the outer loop's iterator and never terminate.
-      let loop_origin = vm.pc - 1
-      for i in countdown(vm.iterators.len - 1, 0):
-        if vm.iterators[i].var_name == loop_var_name and
-           loop_origin >= vm.iterators[i].body_end:
-          vm.finish_iterator(i)
-          break
-
       # Handle offset: continue (resume from where last loop left off)
       if inst.hasOffsetContinue:
         if loop_var_name in vm.loop_offsets:
@@ -1042,52 +1015,30 @@ proc execute*(vm: var VM): string =
 
     of opIterNext:
       if vm.iterators.len > 0:
-        # Only opIterNext carries the offset past the endfor, and the
-        # stale-iterator sweep needs it to tell a running loop from a
-        # leftover.
-        vm.iterators[^1].body_end = vm.pc + inst.endOffset
-        if vm.pending_break:
-          # Break from included partial: end the loop immediately
-          vm.pending_break = false
-          vm.finish_iterator()
-          vm.pc += inst.endOffset
-        elif vm.pending_continue:
-          # Continue from included partial: skip to next iteration
-          vm.pending_continue = false
-          var iter = addr vm.iterators[^1]
-          if iter.index < iter.items.len:
-            vm.push(iter.items[iter.index])
-            vm.push_path("")  # Loop items are derived, not direct context
-            iter.index += 1
-            # Metadata is built lazily by the first forloop lookup of the
-            # new iteration.
-            iter.forloop_valid = false
-          else:
-            vm.finish_iterator()
-            vm.pc += inst.endOffset
+        var iter = addr vm.iterators[^1]
+        if iter.index < iter.items.len:
+          vm.push(iter.items[iter.index])
+          vm.push_path("")  # Loop items are derived, not direct context
+          iter.index += 1
+          # Metadata is built lazily by the first forloop lookup of the
+          # new iteration.
+          iter.forloop_valid = false
         else:
-          # Normal iteration
-          var iter = addr vm.iterators[^1]
-          if iter.index < iter.items.len:
-            vm.push(iter.items[iter.index])
-            vm.push_path("")  # Loop items are derived, not direct context
-            iter.index += 1
-            # Metadata is built lazily by the first forloop lookup of the
-            # new iteration.
-            iter.forloop_valid = false
+          let wasEmpty = iter.index == 0
+          vm.finish_iterator()
+          if wasEmpty and inst.elseOffset != 0:
+            vm.pc += inst.elseOffset
           else:
-            let wasEmpty = iter.index == 0
-            vm.finish_iterator()
-            if wasEmpty and inst.elseOffset != 0:
-              vm.pc += inst.elseOffset
-            else:
-              vm.pc += inst.endOffset
+            vm.pc += inst.endOffset
       else:
         # The iterator is gone before its loop ended. Falling through here
         # re-enters the loop body with nothing to advance it, so leave the
         # loop instead of spinning.
         vm.pc += inst.endOffset
     
+    of opEndLoop:
+      if vm.iterators.len > 0: vm.finish_iterator()
+
     # Comparison
     of opEqual:
       let right = vm.pop()
@@ -1452,6 +1403,14 @@ proc execute*(vm: var VM): string =
           else: sub.locals[alias] = withVal
         vm.emit_output(sub.execute())
         vm.propagate_scope(sub, inst.withContext)
+        if vm.pending_break or vm.pending_continue:
+          # The partial broke off a loop it is not in itself. The compiler
+          # knows which loop that is, and what to close on the way there.
+          let exit = if vm.pending_break: inst.includeBreak else: inst.includeContinue
+          if exit == 0: break  # Not in this program either: the parent's to handle
+          vm.pending_break = false
+          vm.pending_continue = false
+          vm.pc += exit
 
     of opBreak:
       # Break outside a loop (e.g. from an included partial)

@@ -90,6 +90,39 @@ suite "Engine control flow":
     check machine.execute() == ""
     check machine.pending_break == true
 
+  test "an include takes the exit for how its partial ended":
+    proc exits(source: string): string =
+      let compile: TemplateCompiler = proc(source: string): CompileResult =
+        result.bytecode = @[case source
+          of "break": Instruction(op: opBreak, levels: 1)
+          of "continue": Instruction(op: opContinue, levels: 1)
+          else: Instruction(op: opPushNull)]
+      var partials = {"p": source}.toTable
+      var machine = new_vm(@[
+        Instruction(op: opInclude, templateId: 0, withContext: true, includeWithVar: -1,
+                    includeAlias: -1, includeForVar: -1, includeBreak: 2, includeContinue: 4),
+        Instruction(op: opPushString, stringId: 1), Instruction(op: opOutput),
+        Instruction(op: opPushString, stringId: 2), Instruction(op: opOutput),
+        Instruction(op: opPushString, stringId: 3), Instruction(op: opOutput)],
+        @["p", "a", "b", "c"], @[], nil, addr partials)
+      machine.partial_compiler = compile
+      result = machine.execute()
+      check not machine.pending_break
+      check not machine.pending_continue
+    check exits("") == "abc"
+    check exits("break") == "bc"
+    check exits("continue") == "c"
+
+  test "ending a loop early brings back what its variable was":
+    check run(@[
+      Instruction(op: opPushInt, intVal: 7), Instruction(op: opStoreVar, stringId: 0),
+      Instruction(op: opPushInt, intVal: 1), Instruction(op: opPushInt, intVal: 3), Instruction(op: opRange),
+      Instruction(op: opBeginLoop, loopVarIndex: 0, loopNameId: -1),
+      Instruction(op: opIterNext, endOffset: 0),
+      Instruction(op: opStoreVar, stringId: 0),
+      Instruction(op: opEndLoop),
+      Instruction(op: opResolveName, nameId: 0), Instruction(op: opOutput)], @["i"]) == "7"
+
   test "backward jump loops and forward jump skips":
     # countdown-style loop: push int, output, decrement via subtract
     check run(@[
