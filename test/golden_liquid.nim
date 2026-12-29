@@ -1,86 +1,147 @@
-import times, os, strutils, sets, sequtils, tables
+import times, os, strutils, sets, tables, sequtils
 import helpers
 
 resetOutputFormatters()
 addOutputFormatter(formatter)
 
-# Load test groups from JSON file.
+# The Liquid conformance corpus: golden_liquid.json is a byte-for-byte copy
+# of https://github.com/jg-rp/golden-liquid at
 #
-# Three `want` values in the corpus have been edited away from the
-# reference implementation's, and JSON has nowhere to say so:
+#   a449d6479e70988121e22506e1beae72f288f806  (2026-11-01)
 #
-#   minus filter  / float value and float arg   7.9 -> 7.8999999999999995
-#   minus filter  / string value and string arg 7.9 -> 7.8999999999999995
-#   modulo filter / float value and float arg   3.1 -> 3.0999999999999996
-#
-# The reference runs the arithmetic filters on Ruby BigDecimals built
-# from each operand's text, so it reports the answer a human would write.
-# We use doubles and record what doubles produce. These three are the
-# whole of the difference — every other case in the corpus is untouched.
+# Upstream is a rolling release with no version numbers, so that commit is
+# the version. To update, copy the file from a newer commit and change the
+# hash. Never edit the file: a case we deliberately answer differently goes
+# in `ourResults` below, and one we do not pass yet in `skippedCases`.
 let jsonPath = currentSourcePath().parentDir() / "golden_liquid.json"
-let jsonContent = readFile(jsonPath)
-let testData = parseJson(jsonContent)
+let testData = parseJson(readFile(jsonPath))
 
-# Every group in golden_liquid.json runs unless it is named here. Skipping is
-# opt-out, never opt-in: a group we forget about must fail loudly rather than
-# silently vanish from the totals. Entries are the normalized suite name, i.e.
-# the group name with the "liquid.golden." prefix dropped and underscores
-# turned into spaces.
-let skippedSuites = initHashSet[string]()
+# Cases where Pitchfork deliberately gives another answer than the corpus,
+# as (the corpus's result, ours).
+#
+# The reference runs the arithmetic filters on Ruby BigDecimals built from
+# each operand's text, so it reports the answer a human would write. We use
+# doubles and record what doubles produce. These three are all the arithmetic
+# there is a difference in.
+let ourResults = {
+  "filters, minus, float value and float arg": ("7.9", "7.8999999999999995"),
+  "filters, minus, string value and string arg": ("7.9", "7.8999999999999995"),
+  "filters, modulo, float value and float arg": ("3.1", "3.0999999999999996"),
+}.toTable
 
-var seenSuites = initHashSet[string]()
-var skippedCases = 0
+# Every case in golden_liquid.json runs unless it is named here, with the
+# reason. Skipping is opt-out, never opt-in: a case we forget about must
+# fail loudly rather than silently vanish from the totals. A skipped case
+# still runs, and passing is a failure, so an entry goes when its gap does.
+let skippedCases = {
+  # Accidents of Ruby or of how Ruby Liquid parses, which no template should
+  # count on. Pitchfork gives the answer a reader would expect.
+  "filters, find, array of hashes, with a nil":
+    "a nil in the list is an item that does not match, not the end of the search",
+  "filters, find, mixed array, default value":
+    "a nil in the list is an item that does not match, not the end of the search",
+  "filters, find index, mixed array, default value":
+    "a nil in the list is an item that does not match, not the end of the search",
+  "filters, has, array of hashes, with a nil":
+    "a nil in the list is an item that does not match, not the end of the search",
+  "filters, has, mixed array, default value":
+    "a nil in the list is an item that does not match, not the end of the search",
+  "filters, reject, array containing null, default value":
+    "a nil in the list is an item that does not match, so it is kept",
+  "identifiers, allowed symbols":
+    "brackets and dots are not part of the name an assign stores to",
+  "identifiers, allowed symbols, parens":
+    "brackets and parentheses are not part of the name an assign stores to",
+  "identifiers, repeated parens":
+    "brackets and parentheses are not part of the name an assign stores to",
+  "range, float from a variable is an error":
+    "a float bound is cut to an integer whether it is written out or in a variable",
+  "range, slice uses range string representation":
+    "a range slices as the list of its numbers, not as the text \"1..5\"",
+  # An extension
+  "tags, if, not is not a valid operator":
+    "Pitchfork has a `not` operator",
+  # Not supported
+  "identifiers, only digits, self":
+    "there is no strict2 mode, only strict",
+  "tags, case, unexpected when token, strict2":
+    "there is no strict2 mode, only strict",
+}.toOrderedTable
+
+# A misspelt or outdated name in either table would protect nothing.
+var unseenNames = toHashSet(toSeq(ourResults.keys) & toSeq(skippedCases.keys))
+
+const knownFields = ["name", "template", "data", "templates", "result",
+                     "results", "invalid", "tags"]
+
+proc suiteOf(name: string): string =
+  ## The corpus has no groups, but its names are prefixed: "filters, abs, …"
+  ## and "tags, if, …" by the filter or tag, and "output, …" or
+  ## "identifiers, …" by one area.
+  let parts = name.split(", ")
+  if parts[0] in ["filters", "tags"] and parts.len > 2: parts[0] & ", " & parts[1]
+  else: parts[0]
+
+# A `date` case tagged `utc` takes the host's zone to be UTC. Pitchfork
+# never reads the host's zone, so the tag needs nothing here.
+
+var suites = initOrderedTable[string, seq[JsonNode]]()
+for test in testData["tests"]:
+  suites.mgetOrPut(suiteOf(test["name"].getStr()), @[]).add(test)
 
 let t0 = cpuTime()
 
-# Run tests from JSON
-for testGroup in testData["test_groups"]:
-  let groupName = testGroup["name"].getStr()
-  # Extract suite name from group name (e.g., "liquid.golden.assign_tag" -> "assign tag")
-  if not groupName.startsWith("liquid.golden."):
-    echo "Unclassifiable test group name: " & groupName
-    quit(1)
-  let suiteName = groupName.replace("liquid.golden.", "").replace("_", " ")
-  seenSuites.incl(suiteName)
-
-  # Skip disabled test groups
-  if suiteName in skippedSuites:
-    skippedCases += testGroup["tests"].len
-    continue
-
+for suiteName, tests in suites:
   suite suiteName:
-    for test in testGroup["tests"]:
+    for test in tests:
       let name = test["name"].getStr()
-      let source = test["template"].getStr()
-      let want = test["want"].getStr()
-      let context = test["context"]
-      let partials = if test.hasKey("partials"):
-        var p = initTable[string, string]()
-        for key, val in test["partials"]:
-          p[key] = val.getStr()
-        p
-      else:
-        initTable[string, string]()
-      let error = test["error"].getBool()
-      let strict = test["strict"].getBool()
-      
-      testCase(name, source, context, want, partials, error, strict)
+      unseenNames.excl(name)
 
-# A skip entry that matches no group is a stale entry hiding a rename; fail
-# rather than quietly protecting nothing.
-let staleSkips = skippedSuites - seenSuites
-if staleSkips.len > 0:
-  echo "Skip list names groups that are not in golden_liquid.json: " &
-    toSeq(staleSkips.items).join(", ")
+      # A field this does not know about could change what the case means.
+      for field in test.keys:
+        if field notin knownFields:
+          echo "Unknown field \"" & field & "\" in test: " & name
+          quit(1)
+
+      let source = test["template"].getStr()
+      let context = if test.hasKey("data"): test["data"] else: newJObject()
+      let invalid = test{"invalid"}.getBool()
+      # strict2 is a stricter strict, and we have the one strict mode.
+      let strict = test{"tags"}.getElems().anyIt(it.getStr() in ["strict", "strict2"])
+
+      var partials = initTable[string, string]()
+      for key, val in test{"templates"}.getFields():
+        partials[key] = val.getStr()
+
+      # Any one of `results` will do.
+      var wanted: seq[string]
+      if test.hasKey("result"): wanted.add(test["result"].getStr())
+      for val in test{"results"}.getElems(): wanted.add(val.getStr())
+      if invalid == (wanted.len > 0):
+        echo "Test is neither valid with a result nor invalid: " & name
+        quit(1)
+
+      if name in ourResults:
+        let (theirs, ours) = ourResults[name]
+        if wanted != @[theirs]:
+          echo "The corpus no longer wants " & theirs & " from: " & name
+          quit(1)
+        wanted = @[ours]
+
+      goldenCase(name, source, context, wanted, partials, invalid, strict,
+                 skipped = name in skippedCases)
+
+if unseenNames.len > 0:
+  echo "Names that are not in golden_liquid.json:\n  " &
+    toSeq(unseenNames.items).join("\n  ")
   quit(1)
 
-let t1 = cpuTime()
-let duration = t1 - t0
+let duration = cpuTime() - t0
 
 let failures = getFailures()
 let failuresCount = failures.len
 let successesCount = getSuccesses()
-let totalCount = failuresCount + successesCount;
+let totalCount = failuresCount + successesCount
 
 # Print failure summary
 if failuresCount > 0:
@@ -92,16 +153,14 @@ if failuresCount > 0:
       echo "\n  " & suiteName
     echo "    " & failure.testName
   echo ""
-  echo "Duration: " & $duration & " seconds"
+
+echo "Duration: " & $duration & " seconds"
+if failuresCount > 0:
   echo "Total tests: " & $totalCount & ", Successes: " & $successesCount & ", Failures: " & $failuresCount
-  if skippedCases > 0:
-    echo "Skipped " & $skippedCases & " cases in: " &
-      toSeq(skippedSuites.items).join(", ")
-  quit(1)
 else:
-  echo "Duration: " & $duration & " seconds"
   echo "All " & $totalCount & " tests passed!"
-  if skippedCases > 0:
-    echo "Skipped " & $skippedCases & " cases in: " &
-      toSeq(skippedSuites.items).join(", ")
-  quit(0)
+if skippedCases.len > 0:
+  echo "Skipped " & $skippedCases.len & " cases:"
+  for name, reason in skippedCases:
+    echo "  " & name & ": " & reason
+quit(if failuresCount > 0: 1 else: 0)

@@ -132,8 +132,9 @@ proc is_truthy(v: VMValue): bool =
   else: true
 
 proc is_empty(v: VMValue): bool =
+  ## A string, list or object with nothing in it. Nil is not empty: there is
+  ## nothing there to be empty.
   case v.kind
-  of vmNull: true
   of vmString: v.stringVal.len == 0
   of vmArray: v.arrayVal.len == 0
   of vmObject: v.objectVal.len == 0
@@ -188,9 +189,30 @@ proc liquid_compare(a, b: VMValue): int =
     "comparison of incompatible types: " & $a.kind & " <=> " & $b.kind)
 
 proc can_order(a, b: VMValue): bool {.inline.} =
-  ## <, <=, > and >= are false, not an error, with nil or blank on
+  ## <, <=, > and >= are false, not an error, with nil, blank or empty on
   ## either side.
-  a.kind notin {vmNull, vmBlank} and b.kind notin {vmNull, vmBlank}
+  const unordered = {vmNull, vmBlank, vmEmpty}
+  a.kind notin unordered and b.kind notin unordered
+
+proc string_property(s, name: string): VMValue =
+  ## What `text.size` and the like give.
+  case name
+  of "size", "length": VMValue(kind: vmInt, intVal: s.len.int64)
+  of "first": s.first_character()
+  of "last": s.last_character()
+  else: VMValue(kind: vmNull)
+
+proc holds(vm: VM, haystack, needle: VMValue): bool =
+  ## `contains`: a substring of a string, an element of a list or a key of an
+  ## object. Nothing contains nil or false.
+  if not haystack.is_truthy or not needle.is_truthy: return false
+  case vm.arena.kind_of(haystack)
+  of vmString: needle.to_string() in haystack.stringVal
+  of vmArray: needle in vm.materialize(haystack).arrayVal
+  of vmObject:
+    # Only this key: what else the object holds has no say in it
+    needle.kind == vmString and not vm.arena.field(haystack, needle.stringVal).isNil
+  else: false
 
 proc escape_html_str(s: string): string =
   result = newStringOfCap(s.len + 10)
@@ -359,6 +381,21 @@ proc to_int64*(v: VMValue, strict: bool = true): int64 =
     if strict:
       raise newException(ValueError, "expected a number, got " & $v.kind)
     else: 0'i64
+
+proc loop_segment*(items: seq[VMValue], offset, limit: int64): seq[VMValue] =
+  ## The items a loop with this offset and limit runs over. A negative
+  ## offset starts before the first item, so it uses up some of the limit
+  ## and adds nothing, and a limit that ends before the first item leaves
+  ## none. `high(int64)` is no limit.
+  if limit <= 0: return @[]
+  let first = max(offset, 0)
+  # A start this far out leaves nothing to run over, or no limit at all
+  let from_here = clamp(offset, low(int32).int64, items.len.int64)
+  let stop = if limit >= items.len.int64 - from_here: items.len.int64
+             else: from_here + limit
+  if first == 0 and stop == items.len.int64: items
+  elif first >= stop: @[]
+  else: items[first ..< stop]
 
 proc finish_iterator*(vm: var VM, iter_index: int = -1) =
   ## Clean up a finished iterator: save offset, remove from stack, delete
@@ -722,12 +759,7 @@ proc execute*(vm: var VM): string =
         else:
           vm.push(VMValue(kind: vmNull))
       of vmString:
-        # Special string properties
-        case prop_name
-        of "size", "length":
-          vm.push(VMValue(kind: vmInt, intVal: obj.stringVal.len.int64))
-        else:
-          vm.push(VMValue(kind: vmNull))
+        vm.push(obj.stringVal.string_property(prop_name))
       of vmNode:
         # Lazy container: resolve one edge in the arena, mirroring the
         # eager branches above, including the virtual properties.
@@ -889,7 +921,7 @@ proc execute*(vm: var VM): string =
     # Loops
     of opBeginLoop:
       # Pop limit and offset values if present (limit is on top, then offset, then collection)
-      var limit_val = -1'i64  # -1 means no limit
+      var limit_val = high(int64)  # no limit
       var offset_val = 0'i64  # 0 means no offset
 
       if inst.hasLimit:
@@ -967,15 +999,8 @@ proc execute*(vm: var VM): string =
 
       let total_items = items.len
 
-      # Apply offset
-      if offset_val > 0 and offset_val < items.len.int64:
-        items = items[offset_val..^1]
-      elif offset_val >= items.len.int64:
-        items = @[]
-
-      # Apply limit
-      if limit_val >= 0 and limit_val < items.len.int64:
-        items = items[0..<limit_val]
+      if inst.hasLimit or inst.hasOffset or inst.hasOffsetContinue:
+        items = items.loop_segment(offset_val, limit_val)
 
       # Apply reversed
       if inst.isReversed:
@@ -1102,28 +1127,9 @@ proc execute*(vm: var VM): string =
     
     of opContains:
       let needle = vm.materialize(vm.pop())  # What we are looking for
-      let haystack = vm.materialize(vm.pop())  # Where we are looking
+      let haystack = vm.pop()  # Where we are looking
       vm.pop2_record_push0()
-
-      case haystack.kind
-      of vmString:
-        # String contains substring
-        if needle.kind == vmString:
-          vm.push(VMValue(kind: vmBool, boolVal: needle.stringVal in haystack.stringVal))
-        else:
-          # Convert needle to string for string search
-          vm.push(VMValue(kind: vmBool, boolVal: needle.to_string() in haystack.stringVal))
-      of vmArray:
-        # Array contains element
-        var found = false
-        for item in haystack.arrayVal:
-          if item == needle:
-            found = true
-            break
-        vm.push(VMValue(kind: vmBool, boolVal: found))
-      else:
-        # Other types don't support contains
-        vm.push(VMValue(kind: vmBool, boolVal: false))
+      vm.push(VMValue(kind: vmBool, boolVal: vm.holds(haystack, needle)))
     
     of opDivide:
       let b = vm.pop()

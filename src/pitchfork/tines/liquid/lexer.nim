@@ -4,7 +4,7 @@
 #
 import std/[times, monotimes, tables]
 
-import types, ../../profiling, lexer/[classify_identifier, matches_at, parse_token, scan_identifier, scan_text, scan_end_tag]
+import types, ../../profiling, lexer/[classify_identifier, matches_at, parse_token, scan_identifier, scan_text, scan_end_tag, skip_block]
 
 const
   IdentFirstTable2 = 0x07fffffe87fffffe'u64
@@ -144,11 +144,11 @@ proc validate_liquid_block(input: string, sections: seq[Section]) =
     elif first.kind in closers:
       dec depth
     elif first.kind == tkIdentifier:
-      # These block tags have no keyword token of their own. comment and
-      # raw are only recognised by the outer lexer, so inside a liquid
-      # body they arrive here as plain identifiers.
+      # These block tags have no keyword token of their own. raw is only
+      # recognised by the outer lexer, so inside a liquid body it arrives
+      # here as a plain identifier.
       let name = input[first.start ..< first.stop]
-      if name in ["tablerow", "ifchanged", "comment", "raw"]:
+      if name in ["tablerow", "ifchanged", "raw"]:
         inc depth
       elif name.len > 3 and name[0 .. 2] == "end":
         dec depth
@@ -307,6 +307,13 @@ proc lex_liquid_block(input: string, startPos: int):
       pos += 6
       continue
 
+    if input.at_word(pos, "comment"):
+      input.skip_statements(pos, "comment")
+      continue
+    if input.at_word(pos, "doc"):
+      input.skip_statements(pos, "doc")
+      continue
+
     let lineStart = pos
 
     # `echo` produces output; every other statement is an ordinary tag.
@@ -452,7 +459,7 @@ proc lex*(input: string): seq[Section] =
   ## ```
   ##
   ## **Implementation Notes:**
-  ## - Comments and whitespace are handled during lexing (not passed to parser)
+  ## - Comments, docs and whitespace are handled during lexing (not passed to parser)
   ## - Raw blocks are returned as single text sections
   ## - Echo tags are converted to output sections for uniform handling
   ## - Incomplete tags at end of input are handled gracefully
@@ -514,7 +521,7 @@ proc lex*(input: string): seq[Section] =
           # Continue to next iteration - inline comments produce no output
           inc pos
         
-      elif input.matches_at(pos, "comment"):
+      elif input.at_word(pos, "comment"):
         #      ,pm                                                                                                                             mq.    
         #     6M   ,M""Yg.    ,M'                                                                                    mm        ,M""Yg.    ,M'    Mb   
         #     MM   MY   Mb  ,M'                                                                                      MM        MY   Mb  ,M'      MM   
@@ -541,13 +548,7 @@ proc lex*(input: string): seq[Section] =
           # Save position to detect endcomment strip flags
           let commentContentStart = pos
 
-          # Use generic scanner - returns -1 since we don't need content
-          discard scan_end_tag(input, pos, "endcomment", false)
-
-          # Detect endcomment strip flags
-          var endcommentStripRight = false
-          if pos >= 3 and input[pos-3] == '-' and input[pos-2] == '%' and input[pos-1] == '}':
-            endcommentStripRight = true
+          let endcommentStripRight = input.skip_comment(pos)
 
           # If strip flags present, insert zero-length text section to propagate them
           if stripLeft or endcommentStripRight:
@@ -555,7 +556,16 @@ proc lex*(input: string): seq[Section] =
                              stripLeft: stripLeft, stripRight: endcommentStripRight)
             result.add(section)
         
-      elif input.matches_at(pos, "raw"):
+      elif input.at_word(pos, "doc"):
+        profile("doc tag"):
+          pos += 3  # Skip "doc"
+          let docStripRight = input.skip_doc(pos)
+          # As with a comment, an empty text section carries the strip flags
+          if stripLeft or docStripRight:
+            result.add(Section(kind: skText, start: tagStart, stop: tagStart,
+                               stripLeft: stripLeft, stripRight: docStripRight))
+
+      elif input.at_word(pos, "raw"):
         #      ,pm                                                                             mq.    
         #     6M   ,M""Yg.    ,M'                                              ,M""Yg.    ,M'    Mb   
         #     MM   MY   Mb  ,M'                                                MY   Mb  ,M'      MM   
@@ -973,6 +983,49 @@ when isMainModule:
       check sections[1].kind == skText
       check input[sections[1].start..<sections[1].stop] == "After"
 
+    test "Comments nest":
+      let sections = lex("{% comment %}a{% comment %}b{% endcomment %}c{% endcomment %}d")
+      check sections.len == 1
+      check sections[0].kind == skText
+
+    test "An end tag inside a raw block or an open output does not end a comment":
+      check lex("{% comment %}{% raw %}{% endcomment %}{% endraw %}{% endcomment %}").len == 0
+      expect ValueError:
+        discard lex("{% comment %}{{ a {% endcomment %}")
+
+    test "A comment must be closed":
+      for input in ["{% comment %}a", "{% comment %}{% comment %}{% endcomment %}",
+                    "{% comment %}{% raw %}{% endcomment %}", "{% comment %}{% endcomment"]:
+        checkpoint input
+        expect ValueError:
+          discard lex(input)
+
+    test "A tag merely starting with a block's name is not that block":
+      for name in ["comments", "document", "rawest"]:
+        checkpoint name
+        let sections = lex("{% " & name & " %}a")
+        check sections.len == 2
+        check sections[0].kind == skTag
+
+  suite "Doc handling":
+    test "A doc produces no section, whatever is in it":
+      for body in ["", "text", "{{ a", "{% if", "{% if a %}", "{% raw %}", "{% comment %}", "%}"]:
+        checkpoint body
+        check lex("{% doc %}" & body & "{% enddoc %}").len == 0
+
+    test "A doc strips the whitespace around it":
+      let sections = lex("a {%- doc %}b{% enddoc -%} c")
+      check sections.len == 3
+      check sections[1].stripLeft
+      check sections[1].stripRight
+
+    test "A doc takes no arguments, does not nest and must be closed":
+      for input in ["{% doc a %}{% enddoc %}", "{% doc %}{% doc %}{% enddoc %}{% enddoc %}",
+                    "{% doc %}a", "{% doc"]:
+        checkpoint input
+        expect ValueError:
+          discard lex(input)
+
   suite "Raw block handling":
     test "Raw block only":
       let input = "{% raw %}{{ not.parsed }}{% endraw %}"
@@ -1076,9 +1129,19 @@ when isMainModule:
       expect ValueError:
         discard lex("{% liquid if true\n  echo 'a'\n%}")
 
-    test "A comment block inside the body stays balanced":
-      let input = "{% liquid\ncomment a note\nendcomment\n%}"
-      check lex(input).len == 2  # comment + endcomment, both inert tags
+    test "A comment block inside the body is dropped":
+      for body in ["comment a note\nendcomment", "comment\n  if a\n  else\nendcomment",
+                   "comment\ncomment\nendcomment\nif\nendcomment"]:
+        checkpoint body
+        let sections = lex("{% liquid\n" & body & "\necho 'a'\n%}")
+        check sections.len == 1
+        check sections[0].kind == skOutput
+
+    test "A comment block inside the body must be closed":
+      expect ValueError:
+        discard lex("{% liquid\ncomment\necho 'a'\n%}{% endcomment %}")
+      expect ValueError:
+        discard lex("{% liquid\ncomment\ncomment\nendcomment\n%}")
 
     test "An unterminated block consumes the rest of the input":
       let input = "{% liquid\n  echo 'a'"
