@@ -95,6 +95,10 @@ const
     "sort_natural", "sort_natural: 'title'", "sort_natural: 'meta'", "sort_natural: 'tags'",
     "sort_by: 'title'", "sort_by: 'rank'", "sort_by", "sum", "sum: 'rank'", "sum: 'tags'",
     "sum: 'missing'", "default: posts", "default: 'd'", "default: site, allow_false: true",
+    "has: 'title'", "has: 'tag', 'x'", "has: 'missing'", "has: 'rank', 2", "has: 'meta', site", "has: nothing", "has",
+    "find: 'draft'", "find: 'tag', 'x'", "find: 'missing'", "find: 2", "find: 'a'", "find",
+    "find_index: 'draft'", "find_index: 'tag', 'x'", "find_index: 'missing'", "find_index: 2",
+    "reject: 'draft'", "reject: 'tag', 'x'", "reject: 'missing'", "reject: 'meta'", "reject: nothing", "reject: 2",
     "inspect", "type_of", "size: 1", "first: 1", "last: 1", "reverse: 1", "join: ','", "json"]
   sinks = ["{% assign r = $1 %}{{ r }}", "{{ $1 | json }}",
     "{% assign r = $1 %}{% for p in r %}[{{ p.title }}{{ p.tags | size }}{{ p[0] }}]{% else %}none{% endfor %}",
@@ -282,6 +286,35 @@ suite "what a list filter reads":
       discard f.show("{% if posts == " & keyword & " %}none{% endif %}")
       check f.sets([], "posts", %*[])
 
+  test "has, find, find_index and reject read the field they ask for":
+    f = fixture(data)
+    for call in ["has: 'title', 'zz'", "find: 'title', 'zz'", "find_index: 'title', 'zz'", "reject: 'title' | size"]:
+      let templ = "{{ posts | " & call & " }}"
+      checkpoint templ
+      discard f.show(templ)
+      check not f.sets(["posts", "0"], "body", %"changed")
+      check f.sets(["posts", "1"], "title", %"changed")
+      discard f.show(templ)
+      check f.pushes(["posts"], %*{"title": "zz"})
+
+  test "find and has read no further than the first match":
+    for call in ["has: 'title'", "find_index: 'title'"]:
+      f = fixture(data)
+      checkpoint call
+      discard f.show("{{ posts | " & call & " }}")
+      check f.sets(["posts", "0"], "title", %*nil)
+      f = fixture(data)
+      discard f.show("{{ posts | " & call & " }}")
+      check not f.sets(["posts", "1"], "title", %"changed")
+
+  test "contains reads the one key it looks for in an object":
+    f = fixture(data)
+    discard f.show("{% if site contains 'url' %}y{% endif %}")
+    check not f.sets(["site"], "title", %"changed")
+    check not f.sets(["site"], "brand_new", %1)
+    discard f.show("{% if site contains 'nope' %}y{% endif %}")
+    check f.sets(["site"], "nope", %1)
+
   test "a comparison of whole elements still reads them":
     for call in ["sort | size", "uniq | size", "join: ','", "json", "sort_natural | size"]:
       checkpoint call
@@ -381,12 +414,14 @@ proc random_template(r: var Rand): string =
     "concat: a", "concat: c", "compact", "default: b", "inspect", "type_of", "where: '$f'",
     "where: '$f', 'a'", "where: '$f', 1", "where: '$f', false", "map: '$f'", "compact: '$f'",
     "uniq: '$f'", "sort: '$f'", "sort_natural: '$f'", "sort_by: '$f'", "sum: '$f'", "sum",
-    "sort", "uniq", "join: ','", "where: '$f', c"]
+    "sort", "uniq", "join: ','", "where: '$f', c", "has: '$f'", "has: '$f', 'a'", "find: '$f'",
+    "find: '$f', 1", "find_index: '$f'", "find_index: '$f', 'b'", "reject: '$f'", "reject: '$f', 'a'"]
   const uses = ["{{ r | size }}", "{{ r }}", "{{ r | json }}", "{{ r.first.$f }}", "{{ r.last.$f }}",
     "{{ r[1].$f }}", "{% for p in r %}{{ p.$f }},{% endfor %}", "{{ r | map: '$f' | join: ',' }}",
     "{% for p in r limit: 2 %}{% if p.$f %}y{% else %}n{% endif %}{% endfor %}",
     "{% if r == empty %}e{% endif %}", "{% if r == blank %}b{% endif %}",
-    "{% if r contains 'a' %}a{% endif %}",
+    "{% if r contains 'a' %}a{% endif %}", "{% if r contains '$f' %}k{% endif %}",
+    "{% for p in r %}{% if p contains '$f' %}k{% endif %}{% endfor %}",
     "{% render 'mapped', list: r %}", "{% include 'shared', shared: r %}",
     "{% capture t %}{{ r }}{% endcapture %}{{ t | size }}"]
   proc fill(r: var Rand, s: string): string = s.replace("$f", fields[r.rand(fields.high)])
@@ -443,7 +478,7 @@ proc random_edit(f: var Fixture, r: var Rand): string =
 suite "random templates, contexts and edits":
   test "a changed output is always marked, and matches a JSON render":
     var changed, spared, failures = 0
-    for seed in 1 .. 20_000:
+    for seed in 1 .. 24_000:
       var r = initRand(seed)
       let
         context = r.random_context()

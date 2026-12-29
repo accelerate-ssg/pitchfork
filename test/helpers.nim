@@ -1,4 +1,4 @@
-import json, unittest, tables, terminal
+import json, unittest, tables, terminal, strutils
 
 import ../src/pitchfork/[bytecode, context_functions]
 import ../src/pitchfork/tines/liquid/[types, api]
@@ -34,7 +34,8 @@ method suiteEnded*(formatter: CustomFormatter) =
   formatter.suiteName = ""
 
 method failureOccurred*(formatter: CustomFormatter, checkpoints: seq[string], stackTrace: string) =
-  discard
+  for msg in checkpoints:
+    echo "    ", msg
 
 method testStarted*(formatter: CustomFormatter, testName: string) =
   discard
@@ -58,31 +59,35 @@ proc renderCase*(
   let compiled = compile_source(source, strict)
   result = render(compiled.bytecode, compiled.strings, compiled.constants, context, partials)
 
-proc testCase*(
+proc goldenCase*(
   name: string,
   source: string,
-  context: Table[string, VMValue],
-  output: string = "",
-  partials: Table[string, string] = initTable[string, string](),
-  error: bool = false,
-  strict: bool = false
+  context: JsonNode,
+  wanted: seq[string],
+  partials: Table[string, string],
+  invalid: bool,
+  strict: bool,
+  skipped: bool
 ) =
-  if error:
-    test name:
-      expect CatchableError:
-        discard renderCase(source, context, partials, strict)
-  else:
-    test name:
-      let rendered = renderCase(source, context, partials, strict)
-      check rendered == output
-
-proc testCase*(
-  name: string,
-  source: string,
-  context: JsonNode = newJObject(),
-  output: string = "",
-  partials: Table[string, string] = initTable[string, string](),
-  error: bool = false,
-  strict: bool = false
-) =
-  testCase(name, source, context.jsonToContext(), output, partials, error, strict)
+  ## Render a case of the conformance corpus. It passes when it renders any of
+  ## `wanted`, or, for an invalid one, when it raises. A skipped case is one
+  ## known not to pass: it shows as skipped, and fails if it does pass.
+  test name:
+    var rendered = ""
+    var error = ""
+    try:
+      rendered = renderCase(source, context.jsonToContext(), partials, strict)
+    except CatchableError as e:
+      error = $e.name & ": " & e.msg
+    let passed = if invalid: error.len > 0 else: error.len == 0 and rendered in wanted
+    if skipped:
+      if passed:
+        checkpoint("passes, so it no longer belongs in the skip list")
+        fail()
+      else:
+        skip()
+    elif not passed:
+      checkpoint("template: " & source.escape())
+      checkpoint("wanted:   " & (if invalid: "an error" else: $wanted))
+      checkpoint("got:      " & (if error.len > 0: error else: rendered.escape()))
+      fail()

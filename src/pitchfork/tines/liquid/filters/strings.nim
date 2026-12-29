@@ -1,4 +1,4 @@
-import strutils, base64, xmltree, sequtils
+import strutils, base64, xmltree, sequtils, tables
 import regex
 
 import arena_context_store
@@ -135,6 +135,8 @@ create_filter:
       else: escaped.add(c)
     result = VMValue(kind: vmString, stringVal: escaped)
 
+register_filter("h", filters["escape"])
+
 # Converts a string into a URL-friendly format
 create_filter:
   proc handleize(value: VMValue, args: varargs[VMValue]): VMValue =
@@ -151,6 +153,12 @@ create_filter:
     if value.kind != vmString:
       return value
     result = VMValue(kind: vmString, stringVal: value.stringVal.strip())
+
+# Strips a string and makes every run of whitespace inside it one space
+create_filter:
+  proc squish(value: VMValue): VMValue =
+    result = VMValue(kind: vmString,
+                     stringVal: to_string(value).splitWhitespace().join(" "))
 
 # Returns the first N characters of a string
 create_filter:
@@ -226,7 +234,7 @@ create_filter:
     # Split on whitespace (handles multiple spaces, tabs, newlines)
     let words = input.splitWhitespace()
     if words.len <= wordCount:
-      result = VMValue(kind: vmString, stringVal: words.join(" "))
+      result = VMValue(kind: vmString, stringVal: input)
     else:
       result = VMValue(kind: vmString, stringVal: words[0..<wordCount].join(" ") & ellipsis)
 
@@ -500,6 +508,10 @@ create_filter:
       for c in input:
         chars.add(VMValue(kind: vmString, stringVal: $c))
       result = VMValue(kind: vmArray, arrayVal: chars)
+    elif delim == " ":
+      # A space splits into words: any whitespace, however much of it
+      result = VMValue(kind: vmArray, arrayVal: input.splitWhitespace().mapIt(
+        VMValue(kind: vmString, stringVal: it)))
     else:
       var parts = input.split(delim)
       # Drop trailing empty strings (Ruby split behavior)

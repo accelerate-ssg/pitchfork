@@ -1,4 +1,5 @@
 import tables, sets, std/macros, sequtils, strutils, math
+from std/unicode import runeLenAt, lastRune
 import arena_context_store
 import bytecode
 import lazy_values
@@ -258,6 +259,16 @@ proc add_to_string*(dest: var string, v: VMValue) =
       dest.add_to_string(item)
   of vmObject: dest.add("{}")
   else: discard
+
+proc first_character*(s: string): VMValue =
+  ## The first character of a string, however many bytes it takes. Of an
+  ## empty string that is the empty string, not null.
+  VMValue(kind: vmString, stringVal:
+    if s.len == 0: "" else: s[0 ..< min(s.runeLenAt(0), s.len)])
+
+proc last_character*(s: string): VMValue =
+  VMValue(kind: vmString, stringVal:
+    if s.len == 0: "" else: s[s.len - s.lastRune(s.high)[1] .. ^1])
 
 proc to_string*(v: VMValue): string =
   if v.kind == vmString:

@@ -25,6 +25,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `vmBlank` in `VMValueKind` and the `opPushBlank` opcode, which carry the
   keyword through the VM. A `case` over `VMValueKind` with no `else` needs
   a branch for it.
+- The `has`, `reject`, `find`, `find_index` and `squish` filters, which Ruby
+  Liquid has gained since 5.5, and `h`, the alias of `escape`. The first
+  four ask of each item whether it has a property, or with a second argument
+  whether the property is that value. Against an arena they read only that
+  property, and `has`, `find` and `find_index` stop at the first match.
+- Liquid's `doc` tag. Its body is not rendered, whatever is in it. An
+  argument, a `doc` inside a `doc` and one that is never closed are errors.
+- `date` knows the rest of strftime's directives, among them `%k`, `%l`,
+  `%N`, `%V`, `%G`, `%g`, `%u`, `%w`, `%U`, `%W`, `%D`, `%F`, `%T`, `%R` and
+  `%r`, and the flags `-`, `0`, `_`, `^` and `#` and a width on any of them.
+  It also reads a time with a fraction, `09:05:03.5`, and one with a space
+  before its offset, `2024-01-07 09:05:03 +01:00`.
 
 ### Changed
 
@@ -36,6 +48,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   empty string. With a segment after it `blank` is still the variable:
   `{{ blank.title }}` and `{{ blank['title'] }}` read into it. And
   `page.blank` and `page['blank']` still read the property.
+- **Breaking:** nil is not `empty`. `{% if x == empty %}` held for nil and
+  for a variable that is not there; now it holds only for a string, list or
+  object with nothing in it, as in Ruby Liquid. Use `blank` for a test that
+  nil passes too. Mustache and Handlebars sections are not affected.
+- **Breaking:** where nothing is compared with it `empty` is the empty
+  string, as `blank` is. After `{% assign e = empty %}`,
+  `{% if list == e %}` is false for an empty list.
+- **Breaking:** an unknown operator in the condition of an `if`, `elsif` or
+  `unless` is an error, as in Ruby Liquid. `{% if a startswith b %}` read
+  the words after `a` as properties, so it tested something else.
+- **Breaking:** a comment that is not closed is an error, and so is one with
+  an output or a tag left open in it. Comments nest, so the first
+  `endcomment` closes the innermost one, and one inside a `raw` block closes
+  none.
+- **Breaking:** nothing contains nil or false: `{% if text contains x %}`
+  held for any text when `x` was nil.
+- `first` and `last` of a string give its first and last character, as the
+  filters and as `text.first`. They gave nil.
+- `split: " "` splits on any run of whitespace and ignores it at the start,
+  as Ruby does. `truncatewords` leaves the whitespace of a text that it does
+  not cut as it was.
+- In strict mode `a..b`, `a.['b']`, `a[0]b`, `{{ a b }}`, a range without
+  parentheses and an `assign` without `=` after its name are errors.
+- The Liquid conformance corpus is upstream golden-liquid at `a449d64`, 1134
+  cases where there were 874.
+
+### Fixed
+
+- `break` in a `tablerow` inside a `for` could render forever, and `break`
+  or `continue` in a `tablerow` on its own cut off the rest of the page.
+  `break` ends the table and closes the cell and the row, and `continue`
+  goes to the next cell.
+- A `tablerow` over an empty list gives one empty row, as in Ruby Liquid,
+  and a negative `limit` or `offset` on a `for` or a `tablerow` no longer
+  counts as none given.
+- A keyword after a dot is a property: `page.empty`, `page.if`,
+  `page.contains` and the like rendered the object or a boolean. `empty`,
+  `nil`, `true` and `false` with a segment after them, as in
+  `{{ empty.title }}`, are variables of that name.
+- `contains` finds the keys of an object. It was always false.
+- An ordering comparison with `empty` is false instead of raising.
+- `date` passes a time that cannot be, such as `22:60:03`, and one with an
+  offset of only hours, `T06:04:14+01`, through as they are. Both raised a
+  `Defect`, which a host does not catch.
+- A `when` after an `else` in a `case` is run also when an earlier `when`
+  matched. It was skipped along with the `else`.
 
 ## [0.6.0] - 2026-12-21
 
