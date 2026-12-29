@@ -95,6 +95,8 @@ type
     opBeginBlankCheck    # Mark start of potential blank block (save output position)
     opEndBlankCheck      # Check if block output is whitespace-only, if so truncate
 
+    opEndLoop            # End the innermost loop before its items run out
+
   # Instruction with operands
   Instruction* = object
     case op*: OpCode
@@ -125,6 +127,9 @@ type
       includeForVar*: int32      # String ID for 'for' loop variable (-1 = none)
       includeHasIndent*: bool    # Mustache: indent each output line (standalone partials)
       includeIndentId*: uint32   # String ID of the indent whitespace
+      includeBreak*: int32       # Jump offsets for a partial that ended in a
+      includeContinue*: int32    # break or continue meant for a loop around
+                                 # the include (0 = end this program as well)
     of opBeginLoop:
       loopVarIndex*: uint16
       hasLimit*: bool

@@ -22,6 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Liquid applies on its own. A Ruby Liquid with ActiveSupport loaded, as on
   Shopify, also counts Unicode spaces such as a non-breaking space; those
   are not blank in Pitchfork.
+- The `opEndLoop` opcode, which ends the innermost loop early, and
+  `includeBreak` and `includeContinue` on `opInclude`, where to go on when a
+  partial ends in a `break` or `continue`. A frontend that leaves them at 0
+  ends its program there. `Iterator.body_end` and the index parameter of
+  `finish_iterator` are gone, since a loop no longer outlives a `break`.
 - `vmBlank` in `VMValueKind` and the `opPushBlank` opcode, which carry the
   keyword through the VM. A `case` over `VMValueKind` with no `else` needs
   a branch for it.
@@ -76,6 +81,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `break` in a `for` inside another `for` rendered forever: the outer loop
+  went on with the inner one's items.
+- `break` and `continue` in an included partial act on the loop around the
+  include, and the page goes on after that loop. The rest of the page was
+  lost, or everything up to the end of a later loop.
+- `break` and `continue` end the blocks they leave. In a `capture` or an
+  `ifchanged` they lost the rest of the page; now the capture keeps what it
+  had. In a `case` they left a value behind, which a `case` around the loop
+  then compared with.
 - `break` in a `tablerow` inside a `for` could render forever, and `break`
   or `continue` in a `tablerow` on its own cut off the rest of the page.
   `break` ends the table and closes the cell and the row, and `continue`

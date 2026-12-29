@@ -1,5 +1,5 @@
 # Pitchfork VM unit tests (compiled via the Liquid tine)
-import std/[unittest, tables, sets, strutils]
+import std/[unittest, tables, sets, strutils, random]
 import ../src/pitchfork/tines/liquid/api
 
 
@@ -573,6 +573,99 @@ suite "Tablerow":
 
   test "An empty list gives one empty row":
     check render_template("{% tablerow i in none %}x{% endtablerow %}", data) == "<tr class=\"row1\">\n</tr>\n"
+
+suite "Break and continue":
+  let data = {"l": to_vm_value(@[1, 2, 3])}.toTable
+  let partials = {
+    "break": "{% break %}lost", "continue": "{% continue %}lost",
+    "break_at_2": "x{% if i == 2 %}{% break %}{% endif %}y",
+    "nested": "n{% include 'break' %}lost",
+    "in_capture": "{% capture x %}in{% break %}{% endcapture %}lost",
+    "own_loop": "({% for j in l %}{{ j }}{% break %}{% endfor %})"}.toTable
+  proc show(source: string): string = render_template(source, data, partials)
+
+  test "Break ends the innermost loop and no other":
+    check show("{% for a in l %}{{ a }}{% for b in l %}{{ b }}{% break %}{% endfor %}{{ a }} {% endfor %}Z") == "111 212 313 Z"
+    check show("{% for i in l %}{% for i in l %}{% if i == 2 %}{% break %}{% endif %}{{ i }}{% endfor %}{{ i }} {% endfor %}Z") == "11 12 13 Z"
+    check show("{% for a in l %}{% for b in l %}{% break %}{% endfor %}{{ forloop.index }}{{ forloop.last }} {% endfor %}") ==
+      "1false 2false 3true "
+    check show("{% for a in l %}{{ a }}{% break %}{% else %}none{% endfor %}[{{ a }}]") == "1[]"
+
+  test "One in an included partial acts on the loop around the include":
+    check show("{% for i in l %}{{ i }}{% include 'break' %}-{% endfor %}Z") == "1Z"
+    check show("{% for i in l %}{{ i }}{% include 'continue' %}-{% endfor %}Z") == "123Z"
+    check show("{% for i in l %}{{ i }}{% include 'break_at_2' %} {% endfor %}Z") == "1xy 2xZ"
+    check show("{% for i in l %}{{ i }}{% include 'nested' %}-{% endfor %}Z") == "1nZ"
+    check show("{% for i in l %}{{ i }}{% include 'own_loop' %} {% endfor %}Z") == "1(1) 2(1) 3(1) Z"
+
+  test "What comes after the loop renders, another loop too":
+    check show("{% for i in l %}{% include 'break' %}{% endfor %}|{% for i in l %}{{ i }}{% endfor %}Z") == "|123Z"
+    check show("{% for a in l %}{% for i in l %}{{ i }}{% include 'break' %}{% endfor %}.{% endfor %}Z") == "1.1.1.Z"
+
+  test "With no loop around it the page ends there":
+    for name in ["break", "continue", "nested"]:
+      checkpoint name
+      check show("A{% include '" & name & "' %}Z").strip(chars = {'n'}) == "A"
+    check show("A{% capture x %}b{% include 'break' %}{% endcapture %}Z") == "A"
+
+  test "A rendered partial cannot reach the loop around it":
+    check show("{% for i in l %}{% render 'break' %}{{ i }}{% endfor %}Z") == "123Z"
+
+  test "A capture that is left keeps what it had":
+    for leave in ["{% break %}", "{% include 'break' %}"]:
+      checkpoint leave
+      check show("{% for i in l %}{% capture x %}{{ i }}" & leave & "{% endcapture %}-{% endfor %}Z[{{ x }}]") == "Z[1]"
+      check show("{% for i in l %}{% capture x %}{% capture y %}{{ i }}" & leave &
+        "{% endcapture %}{% endcapture %}{% endfor %}Z[{{ x }}][{{ y }}]") == "Z[][1]"
+    check show("{% for i in l %}{% capture x %}{{ i }}{% continue %}{% endcapture %}-{% endfor %}Z[{{ x }}]") == "Z[3]"
+    check show("{% for i in l %}{% include 'in_capture' %}{% endfor %}Z[{{ x }}]") == "Z[in]"
+
+  test "The other blocks that are left are ended too":
+    check show("{% for i in l %}{% ifchanged %}{{ i }}{% break %}{% endifchanged %}{% endfor %}Z") == "1Z"
+    # The inner case must not leave its value for the outer one to compare
+    check show("{% case 1 %}{% when 1 %}{% for i in l %}{% case i %}{% when 2 %}{% break %}{% endcase %}{{ i }}{% endfor %}" &
+      "{% when 2 %}two{% when 1 %}one{% endcase %}Z") == "1oneZ"
+    check show("{% for i in l %}{% case i %}{% when 2 %}{% include 'continue' %}{% endcase %}{{ i }}{% endfor %}Z") == "13Z"
+
+  test "Nothing is left open, however blocks and breaks are nested":
+    var r = initRand(1)
+    proc block_of(depth: int): string
+    proc node(depth: int): string =
+      const atoms = ["a", " ", "{{ i }}", "{% break %}", "{% continue %}", "{% include 'break' %}",
+                     "{% include 'continue' %}", "{% include 'break_at_2' %}", "{% include 'in_capture' %}",
+                     "{% render 'nested' %}"]
+      const blocks = [("{% for i in l %}", "{% endfor %}"), ("{% for j in l %}", "{% else %}e{% endfor %}"),
+                      ("{% tablerow i in l %}", "{% endtablerow %}"), ("{% capture x %}", "{% endcapture %}"),
+                      ("{% ifchanged %}", "{% endifchanged %}"), ("{% if i == 2 %}", "{% endif %}"),
+                      ("{% if i %}{% else %}", "{% endif %}"), ("{% unless i == 2 %}", "{% endunless %}"),
+                      ("{% case i %}{% when 1, 2 %}", "{% else %}{% break %}{% endcase %}")]
+      if depth == 0 or r.rand(2) == 0: return r.sample(atoms)
+      let (first, last) = r.sample(blocks)
+      first & block_of(depth - 1) & last
+    proc block_of(depth: int): string =
+      for _ in 0 .. r.rand(2): result.add node(depth)
+    var broken = 0
+    for _ in 1 .. 3000:
+      let source = block_of(4)
+      let compiled = compile(lex(source), source)
+      var vm = new_liquid_vm(compiled.bytecode, compiled.strings, compiled.constants,
+                             unsafeAddr data, unsafeAddr partials)
+      discard vm.execute()
+      if vm.pending_break or vm.pending_continue: inc broken
+      let open = (vm.stack.len, vm.iterators.len, vm.tablerow_iters.len, vm.capture_stack.len,
+                  vm.capture_escape_stack.len, vm.blank_check_stack.len)
+      if open != (0, 0, 0, 0, 0, 0):
+        checkpoint source
+        check open == (0, 0, 0, 0, 0, 0)
+        break
+    check broken > 100    # some end the page early, and those count too
+
+  test "Leaving a tablerow closes its cell and row":
+    for leave in ["{% break %}", "{% include 'break' %}", "{% capture x %}{% break %}{% endcapture %}"]:
+      checkpoint leave
+      check show("{% tablerow i in l %}{{ i }}" & leave & "{% endtablerow %}Z") ==
+        "<tr class=\"row1\">\n<td class=\"col1\">1</td></tr>\nZ"
+    check show("{% tablerow i in l %}{{ i }}{% include 'continue' %}-{% endtablerow %}Z").endsWith(">3</td></tr>\nZ")
 
 suite "VM Filters":
   test "Upcase filter":
